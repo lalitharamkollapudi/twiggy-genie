@@ -61,8 +61,27 @@ export async function POST(req: Request) {
     return NextResponse.json({ user: created }, { status: 201 });
   } catch (err) {
     console.error("Signup error:", err);
+    const msg = err instanceof Error ? err.message : "";
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
+
+    if (pgCode === "23505") {
+      return NextResponse.json(
+        { error: "An account with this email already exists." },
+        { status: 409 },
+      );
+    }
+
+    if (pgCode === "42P01" || msg.includes("does not exist")) {
+      return NextResponse.json(
+        { error: "Database setup is incomplete. Please contact support or run database setup." },
+        { status: 503 },
+      );
+    }
+
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to create account." },
+      { error: "Unable to create your account right now. Please try again." },
       { status: 500 },
     );
   }

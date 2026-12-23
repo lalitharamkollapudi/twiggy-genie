@@ -44,8 +44,20 @@ export async function POST(req: Request) {
     });
   } catch (err) {
     console.error("Login error:", err);
+    const msg = err instanceof Error ? err.message : "";
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
+
+    if (pgCode === "42P01" || msg.includes("does not exist")) {
+      return NextResponse.json(
+        { error: "Database setup is incomplete. Please contact support or run database setup." },
+        { status: 503 },
+      );
+    }
+
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to sign in." },
+      { error: "Unable to sign in right now. Please try again." },
       { status: 500 },
     );
   }
