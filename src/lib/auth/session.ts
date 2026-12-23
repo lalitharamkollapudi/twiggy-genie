@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
+import { cleanEnvValue } from "@/lib/utils";
 
 export const SESSION_COOKIE_NAME = "tg_session";
 const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -12,7 +13,7 @@ export interface SessionPayload {
 }
 
 function getAuthSecretKey(): Uint8Array {
-  const secret = process.env.AUTH_SECRET;
+  const secret = cleanEnvValue(process.env.AUTH_SECRET);
   if (secret && secret.length >= 16) {
     return new TextEncoder().encode(secret);
   }

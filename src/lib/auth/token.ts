@@ -1,4 +1,5 @@
 import { SignJWT, jwtVerify } from "jose";
+import { cleanEnvValue } from "@/lib/utils";
 import { signSessionToken, type SessionPayload } from "./session";
 
 const CONFIRMATION_TTL_SECONDS = 60 * 10; // 10 minutes
@@ -12,7 +13,7 @@ export interface ConfirmationTokenPayload {
 }
 
 function getSecretKey(): Uint8Array {
-  const secret = process.env.AUTH_SECRET;
+  const secret = cleanEnvValue(process.env.AUTH_SECRET);
   if (secret && secret.length >= 16) {
     return new TextEncoder().encode(secret);
   }

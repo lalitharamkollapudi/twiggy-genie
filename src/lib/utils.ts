@@ -5,6 +5,11 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export function cleanEnvValue(value: string | undefined): string {
+  if (!value) return "";
+  return value.trim().replace(/^["']+|["']+$/g, "").trim();
+}
+
 export function formatINR(paise: number): string {
   const rupees = paise / 100;
   return new Intl.NumberFormat("en-IN", {

@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { hashPassword } from "@/lib/auth/password";
 import { issueEvalBearerToken } from "@/lib/auth/token";
 import { getDb, userPreferences, users } from "@/lib/db";
+import { cleanEnvValue } from "@/lib/utils";
 import { evalTokenSchema } from "@/lib/validation";
 
 function secretsMatch(provided: string, expected: string): boolean {
@@ -14,7 +15,7 @@ function secretsMatch(provided: string, expected: string): boolean {
 }
 
 export async function POST(req: Request) {
-  const configuredSecret = process.env.EVAL_TOKEN_SECRET;
+  const configuredSecret = cleanEnvValue(process.env.EVAL_TOKEN_SECRET);
   if (!configuredSecret) {
     return NextResponse.json(
       { error: "EVAL_TOKEN_SECRET is not configured on this server." },

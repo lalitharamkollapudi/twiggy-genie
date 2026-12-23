@@ -1,6 +1,7 @@
-import { google } from "@ai-sdk/google";
-import { groq } from "@ai-sdk/groq";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createGroq } from "@ai-sdk/groq";
 import type { LanguageModel } from "ai";
+import { cleanEnvValue } from "@/lib/utils";
 
 export const PRIMARY_MODEL_ID = "gemini-3.5-flash-lite";
 export const BACKUP_MODEL_ID = "llama-3.3-70b-versatile";
@@ -14,19 +15,23 @@ export interface ModelCandidate {
 export function getAvailableModels(): ModelCandidate[] {
   const candidates: ModelCandidate[] = [];
 
-  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+  const googleApiKey = cleanEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY);
+  if (googleApiKey) {
+    const provider = createGoogleGenerativeAI({ apiKey: googleApiKey });
     candidates.push({
       provider: "google",
       modelId: PRIMARY_MODEL_ID,
-      model: google(PRIMARY_MODEL_ID),
+      model: provider(PRIMARY_MODEL_ID),
     });
   }
 
-  if (process.env.GROQ_API_KEY) {
+  const groqApiKey = cleanEnvValue(process.env.GROQ_API_KEY);
+  if (groqApiKey) {
+    const provider = createGroq({ apiKey: groqApiKey });
     candidates.push({
       provider: "groq",
       modelId: BACKUP_MODEL_ID,
-      model: groq(BACKUP_MODEL_ID),
+      model: provider(BACKUP_MODEL_ID),
     });
   }
 
