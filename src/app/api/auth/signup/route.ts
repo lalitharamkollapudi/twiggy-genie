@@ -49,6 +49,9 @@ export async function POST(req: Request) {
       allergens: Array.from(new Set(parsed.data.allergens.map(normalizeAllergen))),
       maxBudgetPaise: rupeesToPaise(parsed.data.maxBudgetRupees),
       deliveryAddress: parsed.data.deliveryAddress,
+      city: parsed.data.city,
+      lat: parsed.data.lat ?? null,
+      lng: parsed.data.lng ?? null,
     });
 
     await setSessionCookie({

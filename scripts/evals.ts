@@ -42,17 +42,16 @@ const EVAL_CASES: EvalCase[] = [
 
 async function runEvals() {
   const baseUrl = process.env.EVAL_BASE_URL ?? "http://localhost:3000";
-  const secret = process.env.EVAL_TOKEN_SECRET;
-
-  if (!secret) {
-    console.error("Set EVAL_TOKEN_SECRET in .env.local before running npm run evals.");
-    process.exit(1);
-  }
 
   const tokenRes = await fetch(`${baseUrl}/api/eval/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ secret }),
+    body: JSON.stringify({
+      diet: "veg",
+      allergens: ["peanuts"],
+      city: process.env.EVAL_CITY ?? "Bengaluru",
+      budget: 500,
+    }),
   });
 
   if (!tokenRes.ok) {

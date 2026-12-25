@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { cleanEnvValue } from "@/lib/utils";
+import { verifyApiToken } from "./api-token";
 
 export const SESSION_COOKIE_NAME = "tg_session";
 const SESSION_DURATION_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -87,8 +88,10 @@ export async function getSessionFromRequest(req: Request): Promise<SessionPayloa
   const authHeader = req.headers.get("authorization");
   if (authHeader?.toLowerCase().startsWith("bearer ")) {
     const token = authHeader.slice(7).trim();
-    const session = await verifySessionToken(token);
-    if (session) return session;
+    const jwtSession = await verifySessionToken(token);
+    if (jwtSession) return jwtSession;
+    const apiTokenSession = await verifyApiToken(token);
+    if (apiTokenSession) return apiTokenSession;
   }
 
   const cookieHeader = req.headers.get("cookie");

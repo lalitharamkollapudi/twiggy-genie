@@ -28,6 +28,8 @@ interface SeedRestaurant {
   cuisines: string[];
   area: string;
   city: string;
+  lat?: number;
+  lng?: number;
   rating: number;
   distanceKm: number;
   avgPrepMinutes: number;
@@ -45,6 +47,8 @@ const SAMPLE_RESTAURANTS: SeedRestaurant[] = [
     cuisines: ["North Indian", "Jain", "Thali"],
     area: "Indiranagar",
     city: "Bengaluru",
+    lat: 12.9784,
+    lng: 77.6408,
     rating: 4.7,
     distanceKm: 1.8,
     avgPrepMinutes: 18,
@@ -97,6 +101,8 @@ const SAMPLE_RESTAURANTS: SeedRestaurant[] = [
     cuisines: ["South Indian", "Healthy", "Bowls"],
     area: "Koramangala",
     city: "Bengaluru",
+    lat: 12.9352,
+    lng: 77.6245,
     rating: 4.6,
     distanceKm: 2.6,
     avgPrepMinutes: 16,
@@ -149,6 +155,8 @@ const SAMPLE_RESTAURANTS: SeedRestaurant[] = [
     cuisines: ["Biryani", "Hyderabadi", "Kebabs"],
     area: "HSR Layout",
     city: "Bengaluru",
+    lat: 12.9116,
+    lng: 77.6389,
     rating: 4.5,
     distanceKm: 3.4,
     avgPrepMinutes: 24,
@@ -233,6 +241,8 @@ async function seed() {
         cuisines: r.cuisines,
         area: r.area,
         city: r.city,
+        lat: r.lat ?? null,
+        lng: r.lng ?? null,
         rating: r.rating,
         distanceKm: r.distanceKm,
         avgPrepMinutes: r.avgPrepMinutes,
@@ -249,6 +259,8 @@ async function seed() {
           cuisines: r.cuisines,
           area: r.area,
           city: r.city,
+          lat: r.lat ?? null,
+          lng: r.lng ?? null,
           rating: r.rating,
           distanceKm: r.distanceKm,
           avgPrepMinutes: r.avgPrepMinutes,

@@ -35,9 +35,33 @@ export const userPreferences = pgTable("user_preferences", {
   maxBudgetPaise: integer("max_budget_paise").notNull().default(60000), // ₹600 default cap
   spicePreference: text("spice_preference").$type<"mild" | "medium" | "spicy">().notNull().default("medium"),
   deliveryAddress: text("delivery_address").notNull().default(""),
+  city: text("city").notNull().default("Bengaluru"),
+  lat: doublePrecision("lat"),
+  lng: doublePrecision("lng"),
   notes: text("notes").notNull().default(""),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const apiTokens = pgTable(
+  "api_tokens",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull().default("MCP Token"),
+    tokenHash: text("token_hash").notNull(),
+    tokenPrefix: text("token_prefix").notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("api_tokens_hash_idx").on(table.tokenHash),
+    index("api_tokens_user_idx").on(table.userId),
+  ],
+);
 
 export const restaurants = pgTable(
   "restaurants",
@@ -49,6 +73,8 @@ export const restaurants = pgTable(
     cuisines: jsonb("cuisines").$type<string[]>().notNull().default([]),
     area: text("area").notNull(),
     city: text("city").notNull().default("Bengaluru"),
+    lat: doublePrecision("lat"),
+    lng: doublePrecision("lng"),
     rating: doublePrecision("rating").notNull().default(4.2),
     distanceKm: doublePrecision("distance_km").notNull().default(2.5),
     avgPrepMinutes: integer("avg_prep_minutes").notNull().default(20),

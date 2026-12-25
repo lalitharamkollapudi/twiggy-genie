@@ -41,6 +41,9 @@ export async function PUT(req: Request) {
         : undefined,
     spicePreference: parsed.data.spicePreference,
     deliveryAddress: parsed.data.deliveryAddress,
+    city: parsed.data.city,
+    lat: parsed.data.lat,
+    lng: parsed.data.lng,
     notes: parsed.data.notes,
   });
 

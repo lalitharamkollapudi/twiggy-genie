@@ -1,74 +1,83 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { timingSafeEqual } from "node:crypto";
+import { createApiToken } from "@/lib/auth/api-token";
 import { hashPassword } from "@/lib/auth/password";
-import { issueEvalBearerToken } from "@/lib/auth/token";
 import { getDb, userPreferences, users } from "@/lib/db";
-import { cleanEnvValue } from "@/lib/utils";
-import { evalTokenSchema } from "@/lib/validation";
-
-function secretsMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
-}
+import { normalizeAllergen } from "@/lib/guardrails/allergens";
+import { resolveCityCenterCoordinates } from "@/lib/services/profile";
+import { rupeesToPaise } from "@/lib/utils";
+import { evalTokenProfileSchema } from "@/lib/validation";
 
 export async function POST(req: Request) {
-  const configuredSecret = cleanEnvValue(process.env.EVAL_TOKEN_SECRET);
-  if (!configuredSecret) {
-    return NextResponse.json(
-      { error: "EVAL_TOKEN_SECRET is not configured on this server." },
-      { status: 503 },
+  try {
+    const body = await req.json().catch(() => null);
+    const parsed = evalTokenProfileSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: "Invalid eval token payload. Expected { diet, allergens, city, budget }.",
+          details: parsed.error.flatten(),
+        },
+        { status: 400 },
+      );
+    }
+
+    const { diet, allergens, city, budget } = parsed.data;
+    const normalizedAllergens = Array.from(
+      new Set(allergens.map(normalizeAllergen).filter(Boolean)),
     );
-  }
+    const cityCenter = await resolveCityCenterCoordinates(city);
 
-  const body = await req.json();
-  const parsed = evalTokenSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: "Invalid request payload", details: parsed.error.flatten() },
-      { status: 400 },
-    );
-  }
+    const db = getDb();
+    const randomSuffix = randomBytes(6).toString("hex");
+    const email = `eval-${randomSuffix}@twiggygenie.local`;
+    const passwordHash = await hashPassword(randomBytes(24).toString("hex"));
 
-  if (!secretsMatch(parsed.data.secret, configuredSecret)) {
-    return NextResponse.json({ error: "Invalid eval secret." }, { status: 401 });
-  }
-
-  const email = parsed.data.email ?? "eval-runner@twiggygenie.local";
-  const db = getDb();
-  let [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-
-  if (!user) {
-    const passwordHash = await hashPassword(`eval-${Date.now()}-${Math.random()}`);
-    [user] = await db
+    const [user] = await db
       .insert(users)
       .values({
-        name: "Eval Runner",
+        name: `Eval User (${city})`,
         email,
         passwordHash,
         role: "eval",
       })
-      .returning();
+      .returning({ id: users.id, email: users.email, name: users.name, role: users.role });
 
     await db.insert(userPreferences).values({
       userId: user.id,
-      diet: "veg",
-      allergens: ["peanuts"],
-      maxBudgetPaise: 50000,
-      deliveryAddress: "12 MG Road, Indiranagar, Bengaluru",
+      diet,
+      allergens: normalizedAllergens,
+      maxBudgetPaise: rupeesToPaise(budget),
+      city,
+      lat: cityCenter?.lat ?? null,
+      lng: cityCenter?.lng ?? null,
+      deliveryAddress: `${city} (Eval Centre)`,
     });
+
+    const { token } = await createApiToken(user.id, `Eval Token (${city})`, 7);
+
+    return NextResponse.json(
+      {
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          diet,
+          allergens: normalizedAllergens,
+          city,
+          budget,
+          lat: cityCenter?.lat ?? null,
+          lng: cityCenter?.lng ?? null,
+          coordinatesSource: cityCenter ? "city_center" : "none",
+        },
+      },
+      { status: 201 },
+    );
+  } catch (err) {
+    console.error("Eval token error:", err);
+    return NextResponse.json(
+      { error: "Unable to create eval token right now. Please try again." },
+      { status: 500 },
+    );
   }
-
-  const token = await issueEvalBearerToken({
-    id: user.id,
-    email: user.email,
-    name: user.name,
-  });
-
-  return NextResponse.json({
-    token,
-    user: { id: user.id, email: user.email, name: user.name, role: user.role },
-  });
 }

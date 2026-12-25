@@ -1,14 +1,23 @@
 import { z } from "zod";
-import { DIET_TYPES } from "@/lib/utils";
+import { DIET_TYPES, type DietType } from "@/lib/utils";
+
+const ACCEPTED_DIETS = [...DIET_TYPES, "nonveg"] as const;
+
+export const dietInputSchema = z
+  .enum(ACCEPTED_DIETS)
+  .transform((value): DietType => (value === "nonveg" ? "non-veg" : value));
 
 export const signupSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters").max(80),
   email: z.string().trim().email("Enter a valid email address").toLowerCase(),
   password: z.string().min(8, "Password must be at least 8 characters").max(128),
-  diet: z.enum(DIET_TYPES).optional().default("veg"),
+  diet: dietInputSchema.optional().default("veg"),
   allergens: z.array(z.string().trim().min(1)).optional().default([]),
   maxBudgetRupees: z.number().min(50).max(50000).optional().default(600),
   deliveryAddress: z.string().trim().max(300).optional().default(""),
+  city: z.string().trim().max(80).optional().default("Bengaluru"),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lng: z.number().min(-180).max(180).nullable().optional(),
 });
 
 export const loginSchema = z.object({
@@ -18,12 +27,19 @@ export const loginSchema = z.object({
 
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
-  diet: z.enum(DIET_TYPES).optional(),
+  diet: dietInputSchema.optional(),
   allergens: z.array(z.string().trim().min(1)).optional(),
   maxBudgetRupees: z.number().min(50).max(50000).optional(),
   spicePreference: z.enum(["mild", "medium", "spicy"]).optional(),
   deliveryAddress: z.string().trim().max(300).optional(),
+  city: z.string().trim().min(1).max(80).optional(),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lng: z.number().min(-180).max(180).nullable().optional(),
   notes: z.string().trim().max(500).optional(),
+});
+
+export const createApiTokenSchema = z.object({
+  name: z.string().trim().min(1, "Token name is required").max(60).optional().default("MCP Token"),
 });
 
 export const addCartItemSchema = z.object({
@@ -52,7 +68,11 @@ export const placeOrderSchema = z.object({
   instructions: z.string().trim().max(300).optional(),
 });
 
-export const evalTokenSchema = z.object({
-  secret: z.string().min(1),
-  email: z.string().trim().email().toLowerCase().optional(),
+export const evalTokenProfileSchema = z.object({
+  diet: dietInputSchema.default("veg"),
+  allergens: z.array(z.string().trim().min(1)).default([]),
+  city: z.string().trim().min(1, "city is required").max(80),
+  budget: z.number().positive("budget must be a positive INR amount").max(50000),
 });
+
+export const evalTokenSchema = evalTokenProfileSchema;
