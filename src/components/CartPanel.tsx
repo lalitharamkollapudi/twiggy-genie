@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Minus,
@@ -29,6 +29,13 @@ export function CartPanel({
   const [error, setError] = useState<string | null>(null);
   const [pendingToken, setPendingToken] = useState<string | null>(null);
   const [address, setAddress] = useState("");
+  const [addressDirty, setAddressDirty] = useState(false);
+
+  useEffect(() => {
+    if (!addressDirty && cart?.deliveryAddress !== undefined) {
+      setAddress(cart.deliveryAddress);
+    }
+  }, [cart?.deliveryAddress, addressDirty]);
 
   async function updateQty(menuItemId: string, quantity: number) {
     setBusy(true);
@@ -239,8 +246,11 @@ export function CartPanel({
 
           <input
             type="text"
-            value={address || cart.deliveryAddress}
-            onChange={(e) => setAddress(e.target.value)}
+            value={address}
+            onChange={(e) => {
+              setAddressDirty(true);
+              setAddress(e.target.value);
+            }}
             placeholder="Delivery address"
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs outline-none focus:border-[var(--brand)]"
           />

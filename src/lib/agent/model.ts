@@ -4,7 +4,7 @@ import type { LanguageModel } from "ai";
 import { cleanEnvValue } from "@/lib/utils";
 
 export const PRIMARY_MODEL_ID = "gemini-3.5-flash-lite";
-export const BACKUP_MODEL_ID = "llama-3.3-70b-versatile";
+export const BACKUP_MODEL_ID = "openai/gpt-oss-120b";
 
 export interface ModelCandidate {
   provider: "google" | "groq";
@@ -16,22 +16,24 @@ export function getAvailableModels(): ModelCandidate[] {
   const candidates: ModelCandidate[] = [];
 
   const googleApiKey = cleanEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY);
+  const googleModelId = cleanEnvValue(process.env.GEMINI_MODEL_ID) || PRIMARY_MODEL_ID;
   if (googleApiKey) {
     const provider = createGoogleGenerativeAI({ apiKey: googleApiKey });
     candidates.push({
       provider: "google",
-      modelId: PRIMARY_MODEL_ID,
-      model: provider(PRIMARY_MODEL_ID),
+      modelId: googleModelId,
+      model: provider(googleModelId),
     });
   }
 
   const groqApiKey = cleanEnvValue(process.env.GROQ_API_KEY);
+  const groqModelId = cleanEnvValue(process.env.GROQ_MODEL_ID) || BACKUP_MODEL_ID;
   if (groqApiKey) {
     const provider = createGroq({ apiKey: groqApiKey });
     candidates.push({
       provider: "groq",
-      modelId: BACKUP_MODEL_ID,
-      model: provider(BACKUP_MODEL_ID),
+      modelId: groqModelId,
+      model: provider(groqModelId),
     });
   }
 

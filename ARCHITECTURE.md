@@ -33,7 +33,7 @@ flowchart LR
 
 ### 4. Dual-Provider LLM Strategy (`src/lib/agent/model.ts`)
 - Primary: **Gemini 3.5 Flash-Lite** (`@ai-sdk/google` -> `gemini-3.5-flash-lite`).
-- Backup: **Groq** (`@ai-sdk/groq` -> `llama-3.3-70b-versatile`).
+- Backup: **Groq** (`@ai-sdk/groq` -> `openai/gpt-oss-120b`).
 - Automatic fallback triggers when the primary key is missing, rate-limited, or throws a transient error.
 
 ### 5. Auth & Eval Access (`src/lib/auth/`)

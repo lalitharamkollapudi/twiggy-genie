@@ -1,6 +1,7 @@
 import { createMCPClient } from "@ai-sdk/mcp";
 import { convertToModelMessages, stepCountIs, streamText, type UIMessage } from "ai";
 import { getUserProfile } from "@/lib/services/profile";
+import { cleanEnvValue } from "@/lib/utils";
 import { getAvailableModels } from "./model";
 import { buildSystemPrompt } from "./system-prompt";
 
@@ -11,8 +12,9 @@ export interface RunAgentOptions {
 }
 
 function resolveMcpUrl(req: Request): string {
-  if (process.env.MCP_SERVER_URL) {
-    return process.env.MCP_SERVER_URL;
+  const override = cleanEnvValue(process.env.MCP_SERVER_URL);
+  if (override) {
+    return override;
   }
   const url = new URL(req.url);
   return `${url.origin}/mcp`;
@@ -67,6 +69,9 @@ export async function runFoodAgentStream({
           messages: modelMessages,
           tools,
           stopWhen: stepCountIs(8),
+          onError: ({ error }) => {
+            console.error(`Stream error on ${candidate.provider}:${candidate.modelId}:`, error);
+          },
           onFinish: async () => {
             await mcpClient.close().catch(() => undefined);
           },

@@ -3,14 +3,17 @@ import { z } from "zod";
 import { getSessionFromRequest } from "@/lib/auth/session";
 import {
   addItemToCart,
+  cancelOrder,
   clearCart,
   getCart,
+  getMenu,
   getOrderById,
   getUserProfile,
   listUserOrders,
   placeConfirmedOrder,
   prepareCheckoutQuote,
-  searchRestaurantsAndMenu,
+  searchRestaurants,
+  setCartLimits,
   updateCartItemQuantity,
 } from "@/lib/services";
 import { DIET_TYPES, rupeesToPaise } from "@/lib/utils";
@@ -50,16 +53,22 @@ function buildMcpHandler(userId: string) {
       {
         title: "Search Restaurants and Menu Items",
         description:
-          "Searches restaurants and menu items from Neon Postgres and annotates each item with server-side diet, allergen, and availability guardrail checks.",
+          "Searches up to 8 open restaurants and up to 3 matching dishes per restaurant from Neon Postgres, annotated with server-side diet, allergen, and availability guardrail checks.",
         inputSchema: {
           query: z.string().optional().describe("Dish name, restaurant name, or ingredient"),
+          city: z.string().optional().describe("City name, e.g. Bengaluru"),
           cuisine: z.string().optional().describe("Cuisine filter, e.g. South Indian, Biryani, Jain"),
           area: z.string().optional().describe("Neighbourhood or area, e.g. Indiranagar"),
+          veg: z.boolean().optional().describe("Filter strictly for vegetarian options"),
           maxPriceRupees: z
             .number()
             .positive()
             .optional()
             .describe("Maximum single-item price in INR"),
+          minRating: z.number().min(0).max(5).optional().describe("Minimum restaurant rating"),
+          maxEtaMinutes: z.number().int().positive().max(240).optional().describe("Maximum ETA in minutes"),
+          spice: z.enum(["mild", "medium", "spicy"]).optional().describe("Preferred spice level"),
+          excludedAllergens: z.array(z.string()).optional().describe("Extra allergens to exclude"),
           diet: z.enum(DIET_TYPES).optional().describe("Optional stricter diet override"),
           onlySafe: z
             .boolean()
@@ -68,14 +77,33 @@ function buildMcpHandler(userId: string) {
             .describe("If true, hide items blocked by the user's safety profile"),
         },
       },
-      async ({ query, cuisine, area, maxPriceRupees, diet, onlySafe }) => {
+      async ({
+        query,
+        city,
+        cuisine,
+        area,
+        veg,
+        maxPriceRupees,
+        minRating,
+        maxEtaMinutes,
+        spice,
+        excludedAllergens,
+        diet,
+        onlySafe,
+      }) => {
         const profile = await getUserProfile(userId);
-        const results = await searchRestaurantsAndMenu(
+        const results = await searchRestaurants(
           {
             query,
+            city,
             cuisine,
             area,
+            veg,
             maxPricePaise: maxPriceRupees ? rupeesToPaise(maxPriceRupees) : undefined,
+            minRating,
+            maxEtaMinutes,
+            spice,
+            excludedAllergens,
             diet,
             onlySafe,
           },
@@ -88,6 +116,65 @@ function buildMcpHandler(userId: string) {
             : undefined,
         );
         return jsonContent({ ok: true, count: results.length, restaurants: results });
+      },
+    );
+
+    server.registerTool(
+      "get_menu",
+      {
+        title: "Get Restaurant Menu",
+        description: "Fetches the full menu for a restaurant with server-side safety annotations.",
+        inputSchema: {
+          restaurantId: z.string().uuid().describe("UUID of the restaurant"),
+        },
+      },
+      async ({ restaurantId }) => {
+        const profile = await getUserProfile(userId);
+        const restaurant = await getMenu(
+          restaurantId,
+          profile
+            ? {
+                diet: profile.diet,
+                allergens: profile.allergens,
+                maxBudgetPaise: profile.maxBudgetPaise,
+              }
+            : undefined,
+        );
+        if (!restaurant) {
+          return jsonContent({ ok: false, error: "Restaurant not found." });
+        }
+        return jsonContent({ ok: true, restaurant, menu: restaurant.matchingItems });
+      },
+    );
+
+    server.registerTool(
+      "set_cart_limits",
+      {
+        title: "Save Stricter Limits on Cart",
+        description:
+          "Saves any extra diet, allergen, budget, spice, or max ETA limits the user states in conversation onto the cart so the server enforces the stricter rule.",
+        inputSchema: {
+          diet: z.enum(DIET_TYPES).nullable().optional(),
+          allergens: z.array(z.string()).optional(),
+          maxBudgetRupees: z.number().positive().max(50000).nullable().optional(),
+          spice: z.enum(["mild", "medium", "spicy"]).nullable().optional(),
+          maxEtaMinutes: z.number().int().positive().max(240).nullable().optional(),
+        },
+      },
+      async ({ diet, allergens, maxBudgetRupees, spice, maxEtaMinutes }) => {
+        const cart = await setCartLimits(userId, {
+          diet,
+          allergens,
+          maxBudgetPaise:
+            maxBudgetRupees === null
+              ? null
+              : maxBudgetRupees !== undefined
+                ? rupeesToPaise(maxBudgetRupees)
+                : undefined,
+          spice,
+          maxEtaMinutes,
+        });
+        return jsonContent({ ok: true, cart });
       },
     );
 
@@ -234,7 +321,7 @@ function buildMcpHandler(userId: string) {
       "get_order_status",
       {
         title: "Get Order Status",
-        description: "Fetches live status and event history for a specific order ID or order number.",
+        description: "Fetches live status (computed from timestamps and SIM_SPEED) and event history for an order.",
         inputSchema: {
           orderId: z.string().min(1),
         },
@@ -245,6 +332,21 @@ function buildMcpHandler(userId: string) {
           return jsonContent({ ok: false, error: "Order not found." });
         }
         return jsonContent({ ok: true, order });
+      },
+    );
+
+    server.registerTool(
+      "cancel_order",
+      {
+        title: "Cancel Order",
+        description: "Cancels an order only while its status is PLACED or ACCEPTED.",
+        inputSchema: {
+          orderId: z.string().uuid(),
+        },
+      },
+      async ({ orderId }) => {
+        const result = await cancelOrder(userId, orderId);
+        return jsonContent(result);
       },
     );
   });
