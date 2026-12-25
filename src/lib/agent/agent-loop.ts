@@ -1,5 +1,6 @@
 import { createMCPClient } from "@ai-sdk/mcp";
 import { convertToModelMessages, stepCountIs, streamText, type UIMessage } from "ai";
+import { signSessionToken } from "@/lib/auth/session";
 import { getUserProfile } from "@/lib/services/profile";
 import { cleanEnvValue } from "@/lib/utils";
 import { getAvailableModels } from "./model";
@@ -20,13 +21,22 @@ function resolveMcpUrl(req: Request): string {
   return `${url.origin}/mcp`;
 }
 
-function buildForwardHeaders(req: Request): Record<string, string> {
-  const headers: Record<string, string> = {};
-  const cookie = req.headers.get("cookie");
+async function buildMcpAuthHeaders(
+  req: Request,
+  userId: string,
+  profile: { email: string; name: string } | null,
+): Promise<Record<string, string>> {
   const auth = req.headers.get("authorization");
-  if (cookie) headers.cookie = cookie;
-  if (auth) headers.authorization = auth;
-  return headers;
+  if (auth?.toLowerCase().startsWith("bearer ")) {
+    return { authorization: auth };
+  }
+  const jwt = await signSessionToken({
+    userId,
+    email: profile?.email ?? `${userId}@twiggygenie.local`,
+    name: profile?.name ?? "User",
+    role: "user",
+  });
+  return { authorization: `Bearer ${jwt}` };
 }
 
 export async function runFoodAgentStream({
@@ -52,7 +62,7 @@ export async function runFoodAgentStream({
     transport: {
       type: "http",
       url: resolveMcpUrl(req),
-      headers: buildForwardHeaders(req),
+      headers: await buildMcpAuthHeaders(req, userId, profile),
     },
   });
 

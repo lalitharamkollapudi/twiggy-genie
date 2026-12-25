@@ -24,7 +24,16 @@ export function ToolTrace({ traces }: { traces: ToolTraceEntry[] }) {
           trace.output && typeof trace.output === "object"
             ? (trace.output as Record<string, unknown>)
             : null;
-        const isBlocked = outputObj?.ok === false;
+        const structured =
+          outputObj?.structuredContent && typeof outputObj.structuredContent === "object"
+            ? (outputObj.structuredContent as Record<string, unknown>)
+            : outputObj;
+        const errorObj =
+          structured?.error && typeof structured.error === "object"
+            ? (structured.error as Record<string, unknown>)
+            : null;
+        const isBlocked = structured?.ok === false || outputObj?.isError === true;
+        const errorCode = typeof errorObj?.code === "string" ? errorObj.code : "blocked";
         const isDone =
           trace.state === "output-available" ||
           trace.state === "result" ||
@@ -52,7 +61,7 @@ export function ToolTrace({ traces }: { traces: ToolTraceEntry[] }) {
                 <span className="font-mono">{trace.toolName}</span>
                 {isBlocked && (
                   <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700">
-                    blocked
+                    {errorCode}
                   </span>
                 )}
               </span>

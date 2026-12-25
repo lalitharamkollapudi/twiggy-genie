@@ -1,111 +1,419 @@
-import { createMcpHandler } from "mcp-handler";
+import { createMcpHandler, withMcpAuth } from "mcp-handler";
 import { z } from "zod";
-import { getSessionFromRequest } from "@/lib/auth/session";
+import { verifyApiToken } from "@/lib/auth/api-token";
+import { verifySessionToken } from "@/lib/auth/session";
+import type { GuardrailResult } from "@/lib/guardrails";
 import {
   addItemToCart,
   cancelOrder,
-  clearCart,
   getCart,
   getMenu,
-  getOrderById,
   getUserProfile,
   listUserOrders,
-  placeConfirmedOrder,
-  prepareCheckoutQuote,
+  placeOrder,
+  previewOrder,
   searchRestaurants,
   setCartLimits,
+  trackOrder,
   updateCartItemQuantity,
+  type RestaurantSearchResult,
+  type SafeMenuItemResult,
 } from "@/lib/services";
-import { DIET_TYPES, rupeesToPaise } from "@/lib/utils";
+import { DIET_TYPES, formatINR, rupeesToPaise } from "@/lib/utils";
 
-function jsonContent(payload: unknown) {
+const ERROR_CODES = [
+  "ALLERGEN_BLOCKED",
+  "DIET_BLOCKED",
+  "RESTAURANT_CLOSED",
+  "BUDGET_EXCEEDED",
+  "CONFIRMATION_INVALID",
+  "ETA_EXCEEDED",
+  "ITEM_UNAVAILABLE",
+  "CROSS_RESTAURANT",
+  "EMPTY_CART",
+  "NOT_FOUND",
+  "CANCEL_NOT_ALLOWED",
+  "UNAUTHORIZED",
+  "VALIDATION_ERROR",
+] as const;
+
+type McpErrorCode = (typeof ERROR_CODES)[number];
+
+const errorSchema = z.object({
+  code: z.enum(ERROR_CODES),
+  message: z.string(),
+  nextStep: z.string(),
+});
+
+const safetySchema = z.object({
+  ok: z.boolean(),
+  violations: z.array(
+    z.object({
+      category: z.string(),
+      reason: z.string(),
+    }),
+  ),
+  warnings: z.array(
+    z.object({
+      category: z.string(),
+      message: z.string(),
+    }),
+  ),
+});
+
+const dishSchema = z.object({
+  id: z.string(),
+  restaurantId: z.string(),
+  restaurantName: z.string(),
+  name: z.string(),
+  category: z.string(),
+  priceRupees: z.number(),
+  pricePaise: z.number(),
+  diet: z.enum(DIET_TYPES),
+  allergens: z.array(z.string()),
+  spiceLevel: z.enum(["mild", "medium", "spicy"]),
+  isAvailable: z.boolean(),
+  safety: safetySchema,
+});
+
+// Intentionally omits free-text restaurant `description` per Phase 4 spec.
+const restaurantSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  cuisines: z.array(z.string()),
+  area: z.string(),
+  city: z.string(),
+  rating: z.number(),
+  distanceKm: z.number(),
+  prepMinutes: z.number(),
+  travelMinutes: z.number(),
+  estimatedMinutes: z.number(),
+  deliveryFeeRupees: z.number(),
+  deliveryFeePaise: z.number(),
+  isVegOnly: z.boolean(),
+  isOpen: z.boolean(),
+  matchingDishes: z.array(dishSchema),
+});
+
+const cartSchema = z.object({
+  cartId: z.string(),
+  restaurant: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      area: z.string(),
+      estimatedMinutes: z.number(),
+      isOpen: z.boolean(),
+    })
+    .nullable(),
+  items: z.array(
+    z.object({
+      menuItemId: z.string(),
+      name: z.string(),
+      diet: z.enum(DIET_TYPES),
+      allergens: z.array(z.string()),
+      quantity: z.number(),
+      unitPricePaise: z.number(),
+      lineTotalPaise: z.number(),
+      notes: z.string(),
+    }),
+  ),
+  subtotalPaise: z.number(),
+  taxPaise: z.number(),
+  deliveryFeePaise: z.number(),
+  totalPaise: z.number(),
+  totalINR: z.string(),
+  budgetCapPaise: z.number(),
+  budgetCapINR: z.string(),
+  deliveryAddress: z.string(),
+  guardrails: safetySchema,
+});
+
+const orderSummarySchema = z.object({
+  id: z.string(),
+  orderNumber: z.string(),
+  restaurantName: z.string(),
+  status: z.string(),
+  canCancel: z.boolean(),
+  totalPaise: z.number(),
+  totalINR: z.string(),
+  estimatedMinutes: z.number(),
+  estimatedDeliveryAt: z.string(),
+  deliveryAddress: z.string(),
+  items: z.array(
+    z.object({
+      name: z.string(),
+      quantity: z.number(),
+      unitPricePaise: z.number(),
+      diet: z.enum(DIET_TYPES),
+      allergens: z.array(z.string()),
+    }),
+  ),
+});
+
+function toSafety(g: GuardrailResult) {
   return {
-    content: [
-      {
-        type: "text" as const,
-        text: JSON.stringify(payload, null, 2),
-      },
-    ],
+    ok: g.ok,
+    violations: g.violations.map((v) => ({ category: v.category, reason: v.reason })),
+    warnings: g.warnings.map((w) => ({ category: w.category, message: w.message })),
   };
 }
 
-function buildMcpHandler(userId: string) {
-  return createMcpHandler((server) => {
+function sanitizeDish(item: SafeMenuItemResult) {
+  return {
+    id: item.id,
+    restaurantId: item.restaurantId,
+    restaurantName: item.restaurantName,
+    name: item.name,
+    category: item.category,
+    priceRupees: item.pricePaise / 100,
+    pricePaise: item.pricePaise,
+    diet: item.diet,
+    allergens: item.allergens,
+    spiceLevel: item.spiceLevel,
+    isAvailable: item.isAvailable,
+    safety: toSafety(item.safety),
+  };
+}
+
+function sanitizeRestaurant(r: RestaurantSearchResult) {
+  // Never include r.description (free-text restaurant description)
+  return {
+    id: r.id,
+    name: r.name,
+    cuisines: r.cuisines,
+    area: r.area,
+    city: r.city,
+    rating: r.rating,
+    distanceKm: r.distanceKm,
+    prepMinutes: r.prepMinutes,
+    travelMinutes: r.travelMinutes,
+    estimatedMinutes: r.estimatedMinutes,
+    deliveryFeeRupees: r.deliveryFeePaise / 100,
+    deliveryFeePaise: r.deliveryFeePaise,
+    isVegOnly: r.isVegOnly,
+    isOpen: r.isOpen,
+    matchingDishes: r.matchingItems.map(sanitizeDish),
+  };
+}
+
+function serializeCart(cart: Awaited<ReturnType<typeof getCart>>) {
+  return {
+    cartId: cart.cartId,
+    restaurant: cart.restaurant
+      ? {
+          id: cart.restaurant.id,
+          name: cart.restaurant.name,
+          area: cart.restaurant.area,
+          estimatedMinutes: cart.restaurant.estimatedMinutes,
+          isOpen: cart.restaurant.isOpen,
+        }
+      : null,
+    items: cart.items.map((i) => ({
+      menuItemId: i.menuItemId,
+      name: i.name,
+      diet: i.diet,
+      allergens: i.allergens,
+      quantity: i.quantity,
+      unitPricePaise: i.unitPricePaise,
+      lineTotalPaise: i.lineTotalPaise,
+      notes: i.notes,
+    })),
+    subtotalPaise: cart.pricing.subtotalPaise,
+    taxPaise: cart.pricing.taxPaise,
+    deliveryFeePaise: cart.pricing.deliveryFeePaise,
+    totalPaise: cart.pricing.totalPaise,
+    totalINR: formatINR(cart.pricing.totalPaise),
+    budgetCapPaise: cart.budgetCapPaise,
+    budgetCapINR: formatINR(cart.budgetCapPaise),
+    deliveryAddress: cart.deliveryAddress,
+    guardrails: toSafety(cart.guardrails),
+  };
+}
+
+function okResult<T extends Record<string, unknown>>(payload: T) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
+
+function errResult(code: McpErrorCode, message: string, nextStep: string) {
+  const payload = { ok: false, error: { code, message, nextStep } };
+  return {
+    isError: true,
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
+  };
+}
+
+function mapGuardrailError(guardrails: GuardrailResult | undefined, fallbackMessage: string) {
+  const first = guardrails?.violations[0];
+  if (first?.category === "allergen") {
+    return errResult(
+      "ALLERGEN_BLOCKED",
+      first.reason,
+      "Do not add this dish. Call search_restaurants with onlySafe=true to suggest an allergen-safe alternative.",
+    );
+  }
+  if (first?.category === "diet") {
+    return errResult(
+      "DIET_BLOCKED",
+      first.reason,
+      "Do not add this dish. Call search_restaurants with onlySafe=true to find dishes matching the user's diet.",
+    );
+  }
+  if (first?.category === "budget") {
+    return errResult(
+      "BUDGET_EXCEEDED",
+      first.reason,
+      "Reduce quantities or swap for lower-priced dishes using update_cart_item or search_restaurants, then call preview_order again.",
+    );
+  }
+  if (first?.reason.toLowerCase().includes("closed")) {
+    return errResult(
+      "RESTAURANT_CLOSED",
+      first.reason,
+      "Choose an open restaurant using search_restaurants.",
+    );
+  }
+  if (first?.reason.toLowerCase().includes("eta")) {
+    return errResult(
+      "ETA_EXCEEDED",
+      first.reason,
+      "Choose a closer restaurant with a lower estimatedMinutes via search_restaurants(maxEtaMinutes=...).",
+    );
+  }
+  if (first?.category === "availability") {
+    return errResult(
+      "ITEM_UNAVAILABLE",
+      first.reason,
+      "Pick an available dish from get_menu or search_restaurants.",
+    );
+  }
+  if (fallbackMessage.toLowerCase().includes("another restaurant")) {
+    return errResult(
+      "CROSS_RESTAURANT",
+      fallbackMessage,
+      "Ask the user if they want to switch restaurants. Only if they agree, call add_to_cart with replaceRestaurant=true.",
+    );
+  }
+  if (fallbackMessage.toLowerCase().includes("not found")) {
+    return errResult(
+      "NOT_FOUND",
+      fallbackMessage,
+      "Call search_restaurants or get_menu to obtain a valid UUID.",
+    );
+  }
+  return errResult(
+    "VALIDATION_ERROR",
+    fallbackMessage,
+    "Check the cart with view_cart and fix the invalid parameter before retrying.",
+  );
+}
+
+function getAuthenticatedUserId(extra: unknown): string | null {
+  const ctx = extra as { http?: { authInfo?: { extra?: Record<string, unknown> } } } | undefined;
+  const userId = ctx?.http?.authInfo?.extra?.userId;
+  return typeof userId === "string" && userId.length > 0 ? userId : null;
+}
+
+const mcpHandler = createMcpHandler(
+  (server) => {
     server.registerTool(
       "get_user_safety_profile",
       {
         title: "Get User Safety Profile",
         description:
-          "Returns the authenticated user's dietary preference, allergens to block, max INR budget cap, and delivery address.",
+          "Read the authenticated user's dietary rule, blocked allergens, INR budget cap, city, and resolved coordinates. Call this first if you do not yet know the user's restrictions. User identity comes only from the Bearer token.",
         inputSchema: {},
+        outputSchema: {
+          ok: z.boolean(),
+          profile: z
+            .object({
+              name: z.string(),
+              diet: z.enum(DIET_TYPES),
+              allergens: z.array(z.string()),
+              maxBudgetRupees: z.number(),
+              maxBudgetINR: z.string(),
+              city: z.string(),
+              deliveryAddress: z.string(),
+              spicePreference: z.enum(["mild", "medium", "spicy"]),
+            })
+            .optional(),
+          error: errorSchema.optional(),
+        },
       },
-      async () => {
+      async (_args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const profile = await getUserProfile(userId);
         if (!profile) {
-          return jsonContent({ ok: false, error: "Profile not found." });
+          return errResult("NOT_FOUND", "User profile not found.", "Verify the Bearer token belongs to an existing user.");
         }
-        return jsonContent({ ok: true, profile });
+        return okResult({
+          ok: true,
+          profile: {
+            name: profile.name,
+            diet: profile.diet,
+            allergens: profile.allergens,
+            maxBudgetRupees: profile.maxBudgetPaise / 100,
+            maxBudgetINR: formatINR(profile.maxBudgetPaise),
+            city: profile.city,
+            deliveryAddress: profile.deliveryAddress,
+            spicePreference: profile.spicePreference,
+          },
+        });
       },
     );
 
     server.registerTool(
-      "search_safe_food",
+      "search_restaurants",
       {
-        title: "Search Restaurants and Menu Items",
+        title: "Search Restaurants",
         description:
-          "Searches up to 8 open restaurants and up to 3 matching dishes per restaurant from Neon Postgres, annotated with server-side diet, allergen, and availability guardrail checks.",
+          "Search up to 8 open restaurants with up to 3 matching dishes per restaurant, annotated with server-side diet/allergen safety results. Free-text restaurant descriptions are never returned. Pass filters like city, cuisine, veg, maxPriceRupees, minRating, maxEtaMinutes, spice, excludedAllergens, or onlySafe=true.",
         inputSchema: {
-          query: z.string().optional().describe("Dish name, restaurant name, or ingredient"),
-          city: z.string().optional().describe("City name, e.g. Bengaluru"),
-          cuisine: z.string().optional().describe("Cuisine filter, e.g. South Indian, Biryani, Jain"),
-          area: z.string().optional().describe("Neighbourhood or area, e.g. Indiranagar"),
-          veg: z.boolean().optional().describe("Filter strictly for vegetarian options"),
-          maxPriceRupees: z
-            .number()
-            .positive()
-            .optional()
-            .describe("Maximum single-item price in INR"),
+          query: z.string().optional().describe("Dish name, cuisine keyword, or restaurant name"),
+          city: z.string().optional().describe("City filter, e.g. Bengaluru"),
+          cuisine: z.string().optional().describe("Cuisine filter, e.g. South Indian, Jain, Biryani"),
+          veg: z.boolean().optional().describe("Set true to include only vegetarian-safe options"),
+          maxPriceRupees: z.number().positive().optional().describe("Maximum price per dish in INR"),
           minRating: z.number().min(0).max(5).optional().describe("Minimum restaurant rating"),
           maxEtaMinutes: z.number().int().positive().max(240).optional().describe("Maximum ETA in minutes"),
           spice: z.enum(["mild", "medium", "spicy"]).optional().describe("Preferred spice level"),
-          excludedAllergens: z.array(z.string()).optional().describe("Extra allergens to exclude"),
+          excludedAllergens: z.array(z.string()).optional().describe("Additional allergens to exclude"),
           diet: z.enum(DIET_TYPES).optional().describe("Optional stricter diet override"),
-          onlySafe: z
-            .boolean()
-            .optional()
-            .default(false)
-            .describe("If true, hide items blocked by the user's safety profile"),
+          onlySafe: z.boolean().optional().default(false).describe("Hide dishes failing safety checks"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          count: z.number().optional(),
+          restaurants: z.array(restaurantSummarySchema).optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({
-        query,
-        city,
-        cuisine,
-        area,
-        veg,
-        maxPriceRupees,
-        minRating,
-        maxEtaMinutes,
-        spice,
-        excludedAllergens,
-        diet,
-        onlySafe,
-      }) => {
+      async (args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const profile = await getUserProfile(userId);
         const results = await searchRestaurants(
           {
-            query,
-            city,
-            cuisine,
-            area,
-            veg,
-            maxPricePaise: maxPriceRupees ? rupeesToPaise(maxPriceRupees) : undefined,
-            minRating,
-            maxEtaMinutes,
-            spice,
-            excludedAllergens,
-            diet,
-            onlySafe,
+            query: args.query,
+            city: args.city,
+            cuisine: args.cuisine,
+            veg: args.veg,
+            maxPricePaise: args.maxPriceRupees ? rupeesToPaise(args.maxPriceRupees) : undefined,
+            minRating: args.minRating,
+            maxEtaMinutes: args.maxEtaMinutes,
+            spice: args.spice,
+            excludedAllergens: args.excludedAllergens,
+            diet: args.diet,
+            onlySafe: args.onlySafe,
           },
           profile
             ? {
@@ -115,7 +423,8 @@ function buildMcpHandler(userId: string) {
               }
             : undefined,
         );
-        return jsonContent({ ok: true, count: results.length, restaurants: results });
+        const sanitized = results.map(sanitizeRestaurant);
+        return okResult({ ok: true, count: sanitized.length, restaurants: sanitized });
       },
     );
 
@@ -123,14 +432,25 @@ function buildMcpHandler(userId: string) {
       "get_menu",
       {
         title: "Get Restaurant Menu",
-        description: "Fetches the full menu for a restaurant with server-side safety annotations.",
+        description:
+          "Return the full menu of a single restaurant by its UUID, with server-side safety annotations on every dish. Free-text restaurant descriptions are never returned.",
         inputSchema: {
-          restaurantId: z.string().uuid().describe("UUID of the restaurant"),
+          restaurantId: z.string().uuid().describe("Restaurant UUID returned by search_restaurants"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          restaurant: restaurantSummarySchema.omit({ matchingDishes: true }).optional(),
+          menu: z.array(dishSchema).optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({ restaurantId }) => {
+      async ({ restaurantId }, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const profile = await getUserProfile(userId);
-        const restaurant = await getMenu(
+        const found = await getMenu(
           restaurantId,
           profile
             ? {
@@ -140,10 +460,15 @@ function buildMcpHandler(userId: string) {
               }
             : undefined,
         );
-        if (!restaurant) {
-          return jsonContent({ ok: false, error: "Restaurant not found." });
+        if (!found) {
+          return errResult(
+            "NOT_FOUND",
+            "Restaurant not found.",
+            "Call search_restaurants first to obtain a valid restaurantId.",
+          );
         }
-        return jsonContent({ ok: true, restaurant, menu: restaurant.matchingItems });
+        const { matchingDishes, ...restInfo } = sanitizeRestaurant(found);
+        return okResult({ ok: true, restaurant: restInfo, menu: matchingDishes });
       },
     );
 
@@ -152,7 +477,7 @@ function buildMcpHandler(userId: string) {
       {
         title: "Save Stricter Limits on Cart",
         description:
-          "Saves any extra diet, allergen, budget, spice, or max ETA limits the user states in conversation onto the cart so the server enforces the stricter rule.",
+          "Save any extra diet, allergen, budget, spice, or max ETA limit stated by the user onto their cart. Server-side guardrails always enforce the stricter rule between profile and cart limits.",
         inputSchema: {
           diet: z.enum(DIET_TYPES).nullable().optional(),
           allergens: z.array(z.string()).optional(),
@@ -160,111 +485,174 @@ function buildMcpHandler(userId: string) {
           spice: z.enum(["mild", "medium", "spicy"]).nullable().optional(),
           maxEtaMinutes: z.number().int().positive().max(240).nullable().optional(),
         },
+        outputSchema: {
+          ok: z.boolean(),
+          cart: cartSchema.optional(),
+          error: errorSchema.optional(),
+        },
       },
-      async ({ diet, allergens, maxBudgetRupees, spice, maxEtaMinutes }) => {
+      async (args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const cart = await setCartLimits(userId, {
-          diet,
-          allergens,
+          diet: args.diet,
+          allergens: args.allergens,
           maxBudgetPaise:
-            maxBudgetRupees === null
+            args.maxBudgetRupees === null
               ? null
-              : maxBudgetRupees !== undefined
-                ? rupeesToPaise(maxBudgetRupees)
+              : args.maxBudgetRupees !== undefined
+                ? rupeesToPaise(args.maxBudgetRupees)
                 : undefined,
-          spice,
-          maxEtaMinutes,
+          spice: args.spice,
+          maxEtaMinutes: args.maxEtaMinutes,
         });
-        return jsonContent({ ok: true, cart });
-      },
-    );
-
-    server.registerTool(
-      "get_cart",
-      {
-        title: "Get Cart",
-        description: "Returns the user's current cart, GST + delivery pricing, ETA, and guardrail status.",
-        inputSchema: {},
-      },
-      async () => {
-        const cart = await getCart(userId);
-        return jsonContent({ ok: true, cart });
+        return okResult({ ok: true, cart: serializeCart(cart) });
       },
     );
 
     server.registerTool(
       "add_to_cart",
       {
-        title: "Add Item to Cart",
+        title: "Add Dish to Cart",
         description:
-          "Adds a menu item to the cart after running server-side diet, allergen, and availability guardrails. Unsafe items are blocked.",
+          "Add a dish UUID to the authenticated user's cart after checking restaurant open status, diet, allergens, and availability server-side. Only one restaurant is allowed per cart. Returns structured error codes (ALLERGEN_BLOCKED, DIET_BLOCKED, RESTAURANT_CLOSED, CROSS_RESTAURANT) when blocked.",
         inputSchema: {
-          menuItemId: z.string().uuid().describe("UUID of the menu item"),
+          menuItemId: z.string().uuid().describe("Dish UUID from search_restaurants or get_menu"),
           quantity: z.number().int().min(1).max(20).default(1),
           notes: z.string().max(200).optional(),
           replaceRestaurant: z
             .boolean()
             .optional()
             .default(false)
-            .describe("Set true only when switching from another restaurant in the cart"),
+            .describe("Only set true if the user agreed to replace items from another restaurant"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          cart: cartSchema.optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({ menuItemId, quantity, notes, replaceRestaurant }) => {
-        const result = await addItemToCart(userId, {
-          menuItemId,
-          quantity,
-          notes,
-          replaceRestaurant,
-        });
-        return jsonContent(result);
+      async (args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
+        const result = await addItemToCart(userId, args);
+        if (!result.ok || !result.cart) {
+          return mapGuardrailError(result.guardrails, result.error ?? "Unable to add item to cart.");
+        }
+        return okResult({ ok: true, cart: serializeCart(result.cart) });
       },
     );
 
     server.registerTool(
       "update_cart_item",
       {
-        title: "Update Cart Item Quantity",
-        description: "Updates quantity for a cart item (set quantity to 0 to remove).",
+        title: "Update or Remove Cart Item",
+        description:
+          "Change the quantity of an existing dish in the user's cart. Set quantity=0 to remove the item from the cart.",
         inputSchema: {
-          menuItemId: z.string().uuid(),
-          quantity: z.number().int().min(0).max(20),
+          menuItemId: z.string().uuid().describe("Dish UUID currently in the cart"),
+          quantity: z.number().int().min(0).max(20).describe("New quantity (0 removes the item)"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          cart: cartSchema.optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({ menuItemId, quantity }) => {
+      async ({ menuItemId, quantity }, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const cart = await updateCartItemQuantity(userId, menuItemId, quantity);
-        return jsonContent({ ok: true, cart });
+        return okResult({ ok: true, cart: serializeCart(cart) });
       },
     );
 
     server.registerTool(
-      "clear_cart",
+      "view_cart",
       {
-        title: "Clear Cart",
-        description: "Removes all items from the user's cart.",
-        inputSchema: {},
-      },
-      async () => {
-        const cart = await clearCart(userId);
-        return jsonContent({ ok: true, cart });
-      },
-    );
-
-    server.registerTool(
-      "prepare_checkout",
-      {
-        title: "Prepare Checkout Summary",
+        title: "View Cart",
         description:
-          "Validates the entire cart against diet, allergen, and budget guardrails, computes INR totals and ETA, and returns a confirmationToken. Does NOT place the order.",
+          "Return the authenticated user's current cart with itemized INR totals (subtotal, 5% GST, delivery fee), ETA, and guardrail status.",
+        inputSchema: {},
+        outputSchema: {
+          ok: z.boolean(),
+          cart: cartSchema.optional(),
+          error: errorSchema.optional(),
+        },
+      },
+      async (_args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
+        const cart = await getCart(userId);
+        return okResult({ ok: true, cart: serializeCart(cart) });
+      },
+    );
+
+    server.registerTool(
+      "preview_order",
+      {
+        title: "Preview Order (Checkout Quote)",
+        description:
+          "Validate all server-side guardrails (diet, allergens, budget, open restaurant, ETA) and create a single-use confirmationId valid for 10 minutes. Does NOT place the order. Present the itemized summary and final INR total to the user and ask for explicit 'yes' confirmation before calling place_order.",
         inputSchema: {
           deliveryAddress: z.string().max(300).optional(),
           instructions: z.string().max(300).optional(),
         },
+        outputSchema: {
+          ok: z.boolean(),
+          confirmationId: z.string().optional(),
+          expiresInSeconds: z.number().optional(),
+          summary: z
+            .object({
+              restaurantName: z.string(),
+              itemCount: z.number(),
+              subtotalPaise: z.number(),
+              taxPaise: z.number(),
+              deliveryFeePaise: z.number(),
+              totalPaise: z.number(),
+              totalINR: z.string(),
+              estimatedMinutes: z.number(),
+              deliveryAddress: z.string(),
+            })
+            .optional(),
+          cart: cartSchema.optional(),
+          error: errorSchema.optional(),
+        },
       },
-      async ({ deliveryAddress, instructions }) => {
-        const quote = await prepareCheckoutQuote(userId, {
-          deliveryAddress,
-          instructions,
+      async (args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
+        const quote = await previewOrder(userId, args);
+        if (!quote.ok || !quote.confirmationId || !quote.summary) {
+          if (quote.cart.items.length === 0) {
+            return errResult(
+              "EMPTY_CART",
+              quote.error ?? "Your cart is empty.",
+              "Search for safe dishes with search_restaurants and add at least one item with add_to_cart.",
+            );
+          }
+          return mapGuardrailError(quote.guardrails, quote.error ?? "Checkout blocked.");
+        }
+        return okResult({
+          ok: true,
+          confirmationId: quote.confirmationId,
+          expiresInSeconds: quote.expiresInSeconds ?? 600,
+          summary: {
+            ...quote.summary,
+            totalINR: formatINR(quote.summary.totalPaise),
+          },
+          cart: serializeCart(quote.cart),
         });
-        return jsonContent(quote);
       },
     );
 
@@ -273,34 +661,128 @@ function buildMcpHandler(userId: string) {
       {
         title: "Place Confirmed Order",
         description:
-          "Places the food order ONLY after the user explicitly says yes to the checkout summary. Requires confirmed=true and the confirmationToken returned by prepare_checkout.",
+          "Atomically consume a single-use confirmationId from preview_order and place the food order. ONLY call this tool AFTER the user has seen the preview_order summary and explicitly replied 'yes' / confirmed. Never call this without explicit user approval.",
         inputSchema: {
           confirmed: z
             .literal(true)
-            .describe("Must be true ONLY after explicit user confirmation ('yes')."),
+            .describe("Must be true ONLY after the user explicitly says yes to the preview summary."),
           confirmationId: z
             .string()
             .uuid()
-            .optional()
-            .describe("One-time confirmationId returned by prepare_checkout."),
-          confirmationToken: z
-            .string()
-            .min(10)
-            .optional()
-            .describe("Alias for confirmationId returned by prepare_checkout."),
+            .describe("Single-use UUID returned by preview_order for the unchanged cart."),
           deliveryAddress: z.string().max(300).optional(),
           instructions: z.string().max(300).optional(),
         },
+        outputSchema: {
+          ok: z.boolean(),
+          order: z
+            .object({
+              id: z.string(),
+              orderNumber: z.string(),
+              status: z.string(),
+              totalPaise: z.number(),
+              totalINR: z.string(),
+              estimatedMinutes: z.number(),
+              estimatedDeliveryAt: z.string(),
+              restaurantName: z.string(),
+            })
+            .optional(),
+          error: errorSchema.optional(),
+        },
       },
-      async ({ confirmed, confirmationId, confirmationToken, deliveryAddress, instructions }) => {
-        const result = await placeConfirmedOrder(userId, {
-          confirmed,
-          confirmationId,
-          confirmationToken,
-          deliveryAddress,
-          instructions,
+      async (args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
+        const result = await placeOrder(userId, args);
+        if (!result.ok || !result.order) {
+          const msg = result.error ?? "Unable to place order.";
+          const lower = msg.toLowerCase();
+          if (lower.includes("confirmation")) {
+            return errResult(
+              "CONFIRMATION_INVALID",
+              msg,
+              "Call preview_order to generate a fresh confirmationId, show the updated summary, and ask the user to confirm again.",
+            );
+          }
+          if (lower.includes("empty")) {
+            return errResult("EMPTY_CART", msg, "Add safe items with add_to_cart first.");
+          }
+          if (lower.includes("budget")) {
+            return errResult("BUDGET_EXCEEDED", msg, "Reduce cart total to stay within budget, then call preview_order.");
+          }
+          if (lower.includes("allerg")) {
+            return errResult("ALLERGEN_BLOCKED", msg, "Remove the unsafe item with update_cart_item(quantity=0).");
+          }
+          if (lower.includes("diet")) {
+            return errResult("DIET_BLOCKED", msg, "Remove the conflicting item with update_cart_item(quantity=0).");
+          }
+          if (lower.includes("closed")) {
+            return errResult("RESTAURANT_CLOSED", msg, "Switch to an open restaurant using search_restaurants.");
+          }
+          return errResult("CONFIRMATION_INVALID", msg, "Call preview_order and ask the user for explicit confirmation.");
+        }
+        return okResult({
+          ok: true,
+          order: {
+            ...result.order,
+            totalINR: formatINR(result.order.totalPaise),
+          },
         });
-        return jsonContent(result);
+      },
+    );
+
+    server.registerTool(
+      "track_order",
+      {
+        title: "Track Order",
+        description:
+          "Track a specific order by UUID or order number (e.g. TG-A1B2C3). Status (PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY, DELIVERED, CANCELLED) is calculated from timestamps and SIM_SPEED.",
+        inputSchema: {
+          orderId: z.string().min(1).describe("Order UUID or order number"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          order: orderSummarySchema.optional(),
+          error: errorSchema.optional(),
+        },
+      },
+      async ({ orderId }, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
+        const order = await trackOrder(userId, orderId);
+        if (!order) {
+          return errResult(
+            "NOT_FOUND",
+            "Order not found for this user.",
+            "Call list_orders to view the user's orders.",
+          );
+        }
+        return okResult({
+          ok: true,
+          order: {
+            id: order.id,
+            orderNumber: order.orderNumber,
+            restaurantName: order.restaurantName,
+            status: order.lifecycleStatus,
+            canCancel: order.canCancel,
+            totalPaise: order.totalPaise,
+            totalINR: formatINR(order.totalPaise),
+            estimatedMinutes: order.estimatedMinutes,
+            estimatedDeliveryAt: order.estimatedDeliveryAt,
+            deliveryAddress: order.deliveryAddress,
+            items: order.items.map((i) => ({
+              name: i.name,
+              quantity: i.quantity,
+              unitPricePaise: i.unitPricePaise,
+              diet: i.diet,
+              allergens: i.allergens,
+            })),
+          },
+        });
       },
     );
 
@@ -308,30 +790,42 @@ function buildMcpHandler(userId: string) {
       "list_orders",
       {
         title: "List Orders",
-        description: "Lists the user's past and active orders with status timelines and ETA.",
+        description: "List all past and active orders belonging to the authenticated user.",
         inputSchema: {},
-      },
-      async () => {
-        const orders = await listUserOrders(userId);
-        return jsonContent({ ok: true, orders });
-      },
-    );
-
-    server.registerTool(
-      "get_order_status",
-      {
-        title: "Get Order Status",
-        description: "Fetches live status (computed from timestamps and SIM_SPEED) and event history for an order.",
-        inputSchema: {
-          orderId: z.string().min(1),
+        outputSchema: {
+          ok: z.boolean(),
+          orders: z.array(orderSummarySchema).optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({ orderId }) => {
-        const order = await getOrderById(userId, orderId);
-        if (!order) {
-          return jsonContent({ ok: false, error: "Order not found." });
+      async (_args, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
         }
-        return jsonContent({ ok: true, order });
+        const orders = await listUserOrders(userId);
+        return okResult({
+          ok: true,
+          orders: orders.map((order) => ({
+            id: order.id,
+            orderNumber: order.orderNumber,
+            restaurantName: order.restaurantName,
+            status: order.lifecycleStatus,
+            canCancel: order.canCancel,
+            totalPaise: order.totalPaise,
+            totalINR: formatINR(order.totalPaise),
+            estimatedMinutes: order.estimatedMinutes,
+            estimatedDeliveryAt: order.estimatedDeliveryAt,
+            deliveryAddress: order.deliveryAddress,
+            items: order.items.map((i) => ({
+              name: i.name,
+              quantity: i.quantity,
+              unitPricePaise: i.unitPricePaise,
+              diet: i.diet,
+              allergens: i.allergens,
+            })),
+          })),
+        });
       },
     );
 
@@ -339,43 +833,93 @@ function buildMcpHandler(userId: string) {
       "cancel_order",
       {
         title: "Cancel Order",
-        description: "Cancels an order only while its status is PLACED or ACCEPTED.",
+        description:
+          "Cancel an order owned by the authenticated user. Cancellation is only allowed while status is PLACED or ACCEPTED.",
         inputSchema: {
-          orderId: z.string().uuid(),
+          orderId: z.string().uuid().describe("Order UUID to cancel"),
+        },
+        outputSchema: {
+          ok: z.boolean(),
+          order: orderSummarySchema.optional(),
+          error: errorSchema.optional(),
         },
       },
-      async ({ orderId }) => {
+      async ({ orderId }, extra) => {
+        const userId = getAuthenticatedUserId(extra);
+        if (!userId) {
+          return errResult("UNAUTHORIZED", "Missing authenticated user.", "Provide a valid Bearer token.");
+        }
         const result = await cancelOrder(userId, orderId);
-        return jsonContent(result);
+        if (!result.ok || !result.order) {
+          const msg = result.error ?? "Unable to cancel order.";
+          const isNotFound = msg.toLowerCase().includes("not found");
+          return errResult(
+            isNotFound ? "NOT_FOUND" : "CANCEL_NOT_ALLOWED",
+            msg,
+            isNotFound
+              ? "Call list_orders to verify the order UUID."
+              : "Inform the user that preparation has already started and cancellation is no longer possible.",
+          );
+        }
+        const order = result.order;
+        return okResult({
+          ok: true,
+          order: {
+            id: order.id,
+            orderNumber: order.orderNumber,
+            restaurantName: order.restaurantName,
+            status: order.lifecycleStatus,
+            canCancel: order.canCancel,
+            totalPaise: order.totalPaise,
+            totalINR: formatINR(order.totalPaise),
+            estimatedMinutes: order.estimatedMinutes,
+            estimatedDeliveryAt: order.estimatedDeliveryAt,
+            deliveryAddress: order.deliveryAddress,
+            items: order.items.map((i) => ({
+              name: i.name,
+              quantity: i.quantity,
+              unitPricePaise: i.unitPricePaise,
+              diet: i.diet,
+              allergens: i.allergens,
+            })),
+          },
+        });
       },
     );
-  });
-}
+  },
+  {
+    serverInfo: {
+      name: "twiggy-genie-mcp",
+      version: "1.0.0",
+    },
+  },
+);
 
-async function authenticatedMcpHandler(req: Request): Promise<Response> {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204 });
-  }
+const authedHandler = withMcpAuth(
+  mcpHandler,
+  async (_req, bearerToken) => {
+    if (!bearerToken) return undefined;
+    const jwtSession = await verifySessionToken(bearerToken);
+    if (jwtSession) {
+      return {
+        token: bearerToken,
+        clientId: jwtSession.userId,
+        scopes: ["mcp"],
+        extra: { userId: jwtSession.userId, role: jwtSession.role },
+      };
+    }
+    const apiSession = await verifyApiToken(bearerToken);
+    if (apiSession) {
+      return {
+        token: bearerToken,
+        clientId: apiSession.userId,
+        scopes: ["mcp"],
+        extra: { userId: apiSession.userId, role: apiSession.role },
+      };
+    }
+    return undefined;
+  },
+  { required: true },
+);
 
-  const session = await getSessionFromRequest(req);
-  if (!session) {
-    return new Response(
-      JSON.stringify({
-        error: "Unauthorized MCP request. Sign in or provide a valid Bearer token.",
-      }),
-      {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      },
-    );
-  }
-
-  const handler = buildMcpHandler(session.userId);
-  return handler(req);
-}
-
-export {
-  authenticatedMcpHandler as GET,
-  authenticatedMcpHandler as POST,
-  authenticatedMcpHandler as OPTIONS,
-};
+export { authedHandler as GET, authedHandler as POST, authedHandler as DELETE };
