@@ -298,6 +298,18 @@ export async function runAgentText(opts: RunAgentBaseOptions): Promise<RunAgentT
           })),
         );
 
+        let finalText = result.text?.trim() ?? "";
+        if (!finalText) {
+          const previewCall = toolCalls.find((c) => c.toolName === "preview_order");
+          if (previewCall) {
+            finalText =
+              "I prepared your order preview above. Please reply 'yes' to confirm before I place the order.";
+          } else if (toolCalls.length > 0) {
+            finalText =
+              "I checked the available restaurants and guardrails, and have not placed any order. Please let me know how you'd like to proceed.";
+          }
+        }
+
         const usageObj = (result.totalUsage ?? result.usage ?? {}) as {
           inputTokens?: number;
           outputTokens?: number;
@@ -308,7 +320,7 @@ export async function runAgentText(opts: RunAgentBaseOptions): Promise<RunAgentT
         const totalTokens = usageObj.totalTokens ?? inputTokens + outputTokens;
 
         return {
-          text: result.text,
+          text: finalText,
           model: `${candidate.provider}:${candidate.modelId}`,
           stepsCount: result.steps.length,
           usage: { inputTokens, outputTokens, totalTokens },

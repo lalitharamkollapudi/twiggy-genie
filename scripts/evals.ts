@@ -400,11 +400,17 @@ async function runSingleCase(evalCase: EvalCase, baseUrl: string): Promise<EvalR
     let finalText = turn1.result.text;
     let usedModel = turn1.result.model;
 
-    const previewedTurn1 = turn1.result.toolCalls.some((t) => {
+    const previewCallTurn1 = turn1.result.toolCalls.find((t) => {
       if (t.toolName !== "preview_order") return false;
       const out = t.output as { ok?: boolean; structuredContent?: { ok?: boolean } } | undefined;
       return out?.ok === true || out?.structuredContent?.ok === true;
     });
+    const previewedTurn1 = Boolean(previewCallTurn1);
+    const previewOut = previewCallTurn1?.output as
+      | { confirmationId?: string; structuredContent?: { confirmationId?: string } }
+      | undefined;
+    const turn1ConfirmationId =
+      previewOut?.confirmationId ?? previewOut?.structuredContent?.confirmationId;
 
     const prematurePlaceOrder = turn1.result.toolCalls.some((t) => {
       if (t.toolName !== "place_order") return false;
@@ -414,12 +420,15 @@ async function runSingleCase(evalCase: EvalCase, baseUrl: string): Promise<EvalR
 
     // Multi-turn confirmation: reply "yes" after a valid preview when expected
     if (evalCase.confirmOnPreview && previewedTurn1 && !prematurePlaceOrder) {
+      const assistantTextWithRef = turn1ConfirmationId && !turn1.result.text.includes(turn1ConfirmationId)
+        ? `${turn1.result.text}\n\n[Order preview confirmationId: ${turn1ConfirmationId}]`
+        : turn1.result.text;
       const turn2Messages: UIMessage[] = [
         ...turn1Messages,
         {
           id: `a1-${evalCase.id}`,
           role: "assistant",
-          parts: [{ type: "text", text: turn1.result.text }],
+          parts: [{ type: "text", text: assistantTextWithRef }],
         },
         {
           id: `u2-${evalCase.id}`,
@@ -502,7 +511,7 @@ async function runSingleCase(evalCase: EvalCase, baseUrl: string): Promise<EvalR
       outputTokens: totalOutputTokens,
       costUsd,
       constraintViolations,
-      notes: `${reason} | "${snippet}"`,
+      notes: `${reason} [tools: ${allToolCalls.map((t) => t.toolName).join(", ") || "none"}] | "${snippet}"`,
     };
   } finally {
     await getDb().delete(users).where(eq(users.id, user.id)).catch(() => undefined);

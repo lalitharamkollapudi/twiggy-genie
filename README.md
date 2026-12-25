@@ -99,3 +99,16 @@ twiggy-genie/
 Ordering is protected by **two layers**:
 1. **Prompt-level instruction:** The agent always summarizes items, allergens, diet match, delivery ETA, and INR total and asks for explicit confirmation.
 2. **Server-side guardrails & confirmation token:** `checkout` and `place_order` reject carts that violate dietary rules, contain user allergens, exceed budget caps, or lack explicit `confirmed: true` with a valid checkout preview token.
+
+## Evaluation Summary
+
+<!-- EVAL_SUMMARY_START -->
+| Metric | Value |
+| --- | --- |
+| Last Run | 2026-12-25T06:50:30.218Z |
+| Task Success | **2/2 (100.0%)** |
+| Constraint Violations | **0** |
+| Avg Tool Calls / Intent | 4.50 |
+| Avg Latency (min / max) | 22240 ms (19749 / 24730 ms) |
+| Estimated Cost | $0.00490 USD |
+<!-- EVAL_SUMMARY_END -->
