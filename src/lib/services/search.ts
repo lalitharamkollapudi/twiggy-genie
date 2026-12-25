@@ -70,6 +70,26 @@ export interface RestaurantSearchResult {
   matchingItems: SafeMenuItemResult[];
 }
 
+const SEARCH_STOP_WORDS = new Set(["with", "and", "or", "the", "a", "an", "of", "in", "for", "me", "to", "my"]);
+
+export function tokenizeSearchQuery(query: string): string[] {
+  return query
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((token) => token.length > 0 && !SEARCH_STOP_WORDS.has(token));
+}
+
+export function matchesSearchTokens(tokens: string[], ...fields: Array<string | string[] | undefined>): boolean {
+  if (tokens.length === 0) return true;
+  const haystack = fields
+    .flatMap((f) => (Array.isArray(f) ? f : f ? [f] : []))
+    .join(" ")
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9\s]/g, " ");
+  return tokens.every((token) => haystack.includes(token));
+}
+
 export async function searchRestaurants(
   params: SearchRestaurantsParams,
   userProfile?: GuardrailUserProfile,
@@ -86,6 +106,7 @@ export async function searchRestaurants(
   }
 
   const q = params.query?.trim().toLowerCase() ?? "";
+  const queryTokens = tokenizeSearchQuery(q);
   const city = params.city?.trim().toLowerCase() ?? "";
   const cuisine = params.cuisine?.trim().toLowerCase() ?? "";
   const area = params.area?.trim().toLowerCase() ?? "";
@@ -135,11 +156,8 @@ export async function searchRestaurants(
     }
 
     const rMatchesQuery =
-      !q ||
-      r.name.toLowerCase().includes(q) ||
-      r.description.toLowerCase().includes(q) ||
-      r.cuisines.some((c) => c.toLowerCase().includes(q)) ||
-      r.area.toLowerCase().includes(q);
+      queryTokens.length === 0 ||
+      matchesSearchTokens(queryTokens, r.name, r.description, r.cuisines, r.area, r.city);
 
     const rawItems = itemsByRestaurant.get(r.id) ?? [];
     const annotated: SafeMenuItemResult[] = [];
@@ -153,12 +171,17 @@ export async function searchRestaurants(
       }
 
       const itemMatchesQuery =
-        !q ||
+        queryTokens.length === 0 ||
         rMatchesQuery ||
-        item.name.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        item.ingredients.some((ing) => ing.toLowerCase().includes(q));
+        matchesSearchTokens(
+          queryTokens,
+          item.name,
+          item.description,
+          item.category,
+          item.ingredients,
+          r.name,
+          r.cuisines,
+        );
 
       if (!itemMatchesQuery) continue;
 

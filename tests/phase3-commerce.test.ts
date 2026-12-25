@@ -11,6 +11,7 @@ import {
   type ConfirmationRecordLike,
 } from "@/lib/services/checkout";
 import { estimateDeliveryEta } from "@/lib/services/eta";
+import { matchesSearchTokens, tokenizeSearchQuery } from "@/lib/services/search";
 import {
   canCancelOrder,
   computeOrderStatusFromTimestamps,
@@ -235,6 +236,28 @@ describe("Phase 3 timestamp & SIM_SPEED order lifecycle", () => {
   it("computes ETA as prepMinutes + distance-based travelMinutes", () => {
     const eta = estimateDeliveryEta({ avgPrepMinutes: 18, distanceKm: 3, kitchenLoad: 1 });
     expect(eta.totalMinutes).toBe(eta.prepMinutes + eta.travelMinutes);
+  });
+
+  it("matches multi-word dish queries ignoring filler words", () => {
+    expect(tokenizeSearchQuery("Ragi Dosa with Sambar")).toEqual(["ragi", "dosa", "sambar"]);
+    expect(
+      matchesSearchTokens(
+        tokenizeSearchQuery("Ragi Dosa Sambar"),
+        "Crispy Ragi Dosa with Sambar",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSearchTokens(
+        tokenizeSearchQuery("chicken biryani"),
+        "Hyderabadi Chicken Dum Biryani",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSearchTokens(
+        tokenizeSearchQuery("mutton biryani"),
+        "Hyderabadi Chicken Dum Biryani",
+      ),
+    ).toBe(false);
   });
 });
 
