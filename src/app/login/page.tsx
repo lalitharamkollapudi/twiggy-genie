@@ -22,13 +22,15 @@ export default function LoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "Login failed.");
+        setError(data.error ?? "Login failed. Please try again.");
         return;
       }
       router.push("/");
       router.refresh();
+    } catch {
+      setError("Network error while signing in. Please try again.");
     } finally {
       setLoading(false);
     }

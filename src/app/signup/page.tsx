@@ -14,6 +14,7 @@ export default function SignupPage() {
   const [diet, setDiet] = useState<DietType>("veg");
   const [allergens, setAllergens] = useState<string[]>([]);
   const [maxBudgetRupees, setMaxBudgetRupees] = useState(500);
+  const [city, setCity] = useState("Bengaluru");
   const [deliveryAddress, setDeliveryAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -39,16 +40,19 @@ export default function SignupPage() {
           diet,
           allergens,
           maxBudgetRupees,
+          city,
           deliveryAddress,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error ?? "Signup failed.");
+        setError(data.error ?? "Signup failed. Please try again.");
         return;
       }
       router.push("/");
       router.refresh();
+    } catch {
+      setError("Network error while creating your account. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -163,15 +167,27 @@ export default function SignupPage() {
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Default delivery address</label>
-            <input
-              type="text"
-              value={deliveryAddress}
-              onChange={(e) => setDeliveryAddress(e.target.value)}
-              placeholder="100 Feet Road, Indiranagar, Bengaluru"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
-            />
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">City</label>
+              <input
+                type="text"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                placeholder="Bengaluru"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Default delivery address</label>
+              <input
+                type="text"
+                value={deliveryAddress}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+                placeholder="100 Feet Road, Indiranagar"
+                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
+              />
+            </div>
           </div>
 
           {error && (

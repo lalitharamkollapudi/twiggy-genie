@@ -14,7 +14,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
   const parsed = addCartItemSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -40,7 +40,7 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
   const parsed = updateCartItemSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(

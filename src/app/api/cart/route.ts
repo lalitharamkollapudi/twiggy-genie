@@ -19,7 +19,7 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
   const parsed = updateCartLimitsSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(

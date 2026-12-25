@@ -32,13 +32,16 @@ export async function PATCH(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
   const parsed = actionSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });
   }
 
   const { id } = await context.params;
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: "Invalid order ID format." }, { status: 400 });
+  }
   const result =
     parsed.data.action === "advance"
       ? await advanceOrderStatus(session.userId, id)
