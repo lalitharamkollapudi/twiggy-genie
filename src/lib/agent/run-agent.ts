@@ -236,6 +236,12 @@ export async function runAgentStream(opts: RunAgentBaseOptions): Promise<Respons
 export interface RunAgentTextResult {
   text: string;
   model: string;
+  stepsCount: number;
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
   toolCalls: Array<{ toolName: string; input: unknown; output?: unknown }>;
 }
 
@@ -292,9 +298,20 @@ export async function runAgentText(opts: RunAgentBaseOptions): Promise<RunAgentT
           })),
         );
 
+        const usageObj = (result.totalUsage ?? result.usage ?? {}) as {
+          inputTokens?: number;
+          outputTokens?: number;
+          totalTokens?: number;
+        };
+        const inputTokens = usageObj.inputTokens ?? 0;
+        const outputTokens = usageObj.outputTokens ?? 0;
+        const totalTokens = usageObj.totalTokens ?? inputTokens + outputTokens;
+
         return {
           text: result.text,
           model: `${candidate.provider}:${candidate.modelId}`,
+          stepsCount: result.steps.length,
+          usage: { inputTokens, outputTokens, totalTokens },
           toolCalls,
         };
       } catch (err) {
