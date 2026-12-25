@@ -53,6 +53,24 @@ function extractToolTraces(parts: unknown[], messageId: string): ToolTraceEntry[
   return traces;
 }
 
+function formatChatError(err: Error): string {
+  const raw = err.message?.trim();
+  if (!raw || raw === "An error occurred.") {
+    return "Something went wrong while generating a response. Please try again.";
+  }
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: unknown };
+      if (typeof parsed.error === "string" && parsed.error.trim()) {
+        return parsed.error;
+      }
+    } catch {
+      // fall through to raw message
+    }
+  }
+  return raw;
+}
+
 export function Chat({
   onToolCompleted,
   externalPrompt,
@@ -211,7 +229,7 @@ export function Chat({
 
         {error && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-            {error.message || "Something went wrong. Check your API keys and database connection."}
+            {formatChatError(error)}
           </div>
         )}
 

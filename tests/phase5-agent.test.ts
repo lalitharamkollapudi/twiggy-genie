@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ToolSet } from "ai";
 import {
+  formatStreamError,
   isExplicitConfirmation,
   wrapToolsWithOrderGate,
 } from "@/lib/agent/run-agent";
@@ -84,5 +85,13 @@ describe("Phase 5 rate-limit detection for Groq fallback", () => {
     expect(isRateLimitError({ statusCode: 429, message: "Too Many Requests" })).toBe(true);
     expect(isRateLimitError(new Error("RESOURCE_EXHAUSTED quota exceeded"))).toBe(true);
     expect(isRateLimitError(new Error("Invalid parameter"))).toBe(false);
+  });
+
+  it("formats actionable stream errors instead of generic 'An error occurred.'", () => {
+    expect(formatStreamError({ statusCode: 429, message: "Too Many Requests" })).toContain(
+      "rate-limited",
+    );
+    expect(formatStreamError(new Error("Invalid API key"))).toContain("authentication failed");
+    expect(formatStreamError(new Error("Custom upstream failure"))).toBe("Custom upstream failure");
   });
 });

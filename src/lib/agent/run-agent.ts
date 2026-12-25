@@ -1,11 +1,14 @@
 import { createMCPClient } from "@ai-sdk/mcp";
 import {
   convertToModelMessages,
+  createUIMessageStream,
+  createUIMessageStreamResponse,
   generateText,
   stepCountIs,
   streamText,
   type ToolSet,
   type UIMessage,
+  type UIMessageChunk,
 } from "ai";
 import { signSessionToken } from "@/lib/auth/session";
 import { getUserProfile } from "@/lib/services/profile";
@@ -152,6 +155,26 @@ export function resolveMcpUrlFromRequest(req: Request): string {
   return `${url.origin}/mcp`;
 }
 
+export function formatStreamError(err: unknown): string {
+  if (isRateLimitError(err)) {
+    return "The AI provider is temporarily rate-limited or out of quota. Please try again in a moment.";
+  }
+  if (err instanceof Error && err.message) {
+    const lower = err.message.toLowerCase();
+    if (
+      lower.includes("api key") ||
+      lower.includes("unauthorized") ||
+      lower.includes("authentication") ||
+      lower.includes("401") ||
+      lower.includes("403")
+    ) {
+      return "LLM provider authentication failed. Check GOOGLE_GENERATIVE_AI_API_KEY and GROQ_API_KEY.";
+    }
+    return err.message.slice(0, 300);
+  }
+  return "Unable to complete your request. Please try again.";
+}
+
 /**
  * Streaming agent runner used by POST /api/chat.
  */
@@ -185,48 +208,108 @@ export async function runAgentStream(opts: RunAgentBaseOptions): Promise<Respons
     const { tools } = wrapToolsWithOrderGate(rawTools as ToolSet, latestUserText);
     const modelMessages = await convertToModelMessages(opts.messages);
 
-    let lastError: unknown = null;
-    for (let i = 0; i < models.length; i++) {
-      const candidate = models[i];
-      try {
-        const result = streamText({
-          model: candidate.model,
-          system: systemPrompt,
-          messages: modelMessages,
-          tools,
-          stopWhen: stepCountIs(MAX_AGENT_TOOL_STEPS),
-          onError: ({ error }) => {
-            console.error(`Stream error on ${candidate.provider}:${candidate.modelId}:`, error);
-          },
-          onFinish: async () => {
-            await mcpClient.close().catch(() => undefined);
-          },
-        });
+    const stream = createUIMessageStream({
+      execute: async ({ writer }) => {
+        try {
+          let lastError: unknown = null;
+          for (let i = 0; i < models.length; i++) {
+            const candidate = models[i];
+            let streamError: unknown = null;
+            let emittedContent = false;
+            const bufferedChunks: UIMessageChunk[] = [];
 
-        const response = result.toUIMessageStreamResponse();
-        response.headers.set("X-Twiggy-Model", `${candidate.provider}:${candidate.modelId}`);
-        return response;
-      } catch (err) {
-        lastError = err;
-        const canFallback = i < models.length - 1 && isRateLimitError(err);
-        console.warn(
-          `Model ${candidate.provider}:${candidate.modelId} failed${canFallback ? ", falling back to backup" : ""}:`,
-          err,
-        );
-        if (!canFallback && i < models.length - 1) {
-          continue;
+            try {
+              const result = streamText({
+                model: candidate.model,
+                system: systemPrompt,
+                messages: modelMessages,
+                tools,
+                stopWhen: stepCountIs(MAX_AGENT_TOOL_STEPS),
+                onError: ({ error }) => {
+                  streamError = error;
+                  console.error(`Stream error on ${candidate.provider}:${candidate.modelId}:`, error);
+                },
+              });
+
+              const uiStream = result.toUIMessageStream({
+                onError: (error) => {
+                  streamError = error;
+                  return formatStreamError(error);
+                },
+              });
+
+              const reader = uiStream.getReader();
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                if (value.type === "error") {
+                  if (!emittedContent && i < models.length - 1) {
+                    await reader.cancel().catch(() => undefined);
+                    throw streamError ?? new Error(value.errorText || "Model stream failed");
+                  }
+                  for (const chunk of bufferedChunks) {
+                    writer.write(chunk);
+                  }
+                  bufferedChunks.length = 0;
+                  writer.write(value);
+                  return;
+                }
+
+                const isPreamble = value.type === "start" || value.type === "start-step";
+                if (!emittedContent && isPreamble) {
+                  bufferedChunks.push(value);
+                  continue;
+                }
+
+                if (!emittedContent) {
+                  emittedContent = true;
+                  for (const chunk of bufferedChunks) {
+                    writer.write(chunk);
+                  }
+                  bufferedChunks.length = 0;
+                }
+
+                writer.write(value);
+              }
+
+              if (bufferedChunks.length > 0 && !emittedContent) {
+                for (const chunk of bufferedChunks) {
+                  writer.write(chunk);
+                }
+              }
+              return;
+            } catch (err) {
+              lastError = err;
+              const canFallback = i < models.length - 1 && !emittedContent;
+              console.warn(
+                `Model ${candidate.provider}:${candidate.modelId} failed${canFallback ? ", falling back to backup" : ""}:`,
+                err,
+              );
+              if (canFallback) {
+                continue;
+              }
+              throw err;
+            }
+          }
+
+          throw lastError ?? new Error("All configured LLM providers failed.");
+        } finally {
+          await mcpClient.close().catch(() => undefined);
         }
-      }
-    }
+      },
+      onError: formatStreamError,
+    });
 
-    await mcpClient.close().catch(() => undefined);
-    throw lastError ?? new Error("All configured LLM providers failed.");
+    const response = createUIMessageStreamResponse({ stream });
+    response.headers.set("X-Twiggy-Model", `${models[0].provider}:${models[0].modelId}`);
+    return response;
   } catch (err) {
     await mcpClient.close().catch(() => undefined);
     console.error("Agent loop error:", err);
     return new Response(
       JSON.stringify({
-        error: err instanceof Error ? err.message : "Agent execution failed.",
+        error: formatStreamError(err),
       }),
       { status: 500, headers: { "Content-Type": "application/json" } },
     );
