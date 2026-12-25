@@ -183,8 +183,9 @@ export function Chat({
                 <button
                   key={s}
                   type="button"
+                  disabled={isBusy}
                   onClick={() => sendMessage({ text: s })}
-                  className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--text)] transition hover:border-[var(--brand)] hover:bg-[var(--surface-muted)]"
+                  className="rounded-full border border-[var(--border)] bg-[var(--bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--text)] transition hover:border-[var(--brand)] hover:bg-[var(--surface-muted)] disabled:opacity-50"
                 >
                   {s}
                 </button>

@@ -65,9 +65,9 @@ twiggy-genie/
    Copy `.env.example` to `.env.local` and fill in:
    - `DATABASE_URL` (Neon Postgres connection string)
    - `AUTH_SECRET` (32+ char random string)
-   - `GOOGLE_GENERATIVE_AI_API_KEY` (Gemini API key)
-   - `GROQ_API_KEY` (Groq backup API key)
-   - `EVAL_TOKEN_SECRET` (for `/api/eval/token`)
+   - `GOOGLE_GENERATIVE_AI_API_KEY` (Gemini 3.5 Flash-Lite primary API key)
+   - `GROQ_API_KEY` (Groq `openai/gpt-oss-120b` backup API key)
+   - `SIM_SPEED` *(optional, defaults to `1`; raise e.g. `10` to speed up timestamp-based order status simulation)*
 
 3. **Push database schema & seed data:**
    ```bash
@@ -97,8 +97,8 @@ twiggy-genie/
 ## Safety Guarantee
 
 Ordering is protected by **two layers**:
-1. **Prompt-level instruction:** The agent always summarizes items, allergens, diet match, delivery ETA, and INR total and asks for explicit confirmation.
-2. **Server-side guardrails & confirmation token:** `checkout` and `place_order` reject carts that violate dietary rules, contain user allergens, exceed budget caps, or lack explicit `confirmed: true` with a valid checkout preview token.
+1. **Prompt-level & agent-code gate:** The agent always summarizes items, allergens, diet match, delivery ETA, and final INR total via `preview_order` and waits for an explicit `"yes"` in a **new** user message. `src/lib/agent/run-agent.ts` refuses `place_order` in the same turn as `preview_order` or if the latest user message is not a clear confirmation.
+2. **Server-side guardrails & single-use confirmation ID:** Cart, `previewOrder`, and `placeOrder` enforce diet, allergen (with Indian ingredient aliases), budget (stricter of profile vs. cart limit), closed-restaurant, and ETA checks server-side. `placeOrder` consumes the `confirmations` ID atomically with a single conditional `UPDATE` so expired, reused, changed-cart, or another user's IDs always fail.
 
 ## Evaluation Summary
 
