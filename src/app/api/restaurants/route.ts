@@ -65,29 +65,37 @@ export async function GET(req: Request) {
   const session = await getSessionFromRequest(req);
   const profile = session ? await getUserProfile(session.userId) : null;
 
-  const restaurants = await searchRestaurants(
-    {
-      query,
-      city,
-      cuisine,
-      area,
-      veg,
-      maxPricePaise,
-      minRating,
-      maxEtaMinutes,
-      spice,
-      excludedAllergens,
-      diet,
-      onlySafe,
-    },
-    profile
-      ? {
-          diet: profile.diet,
-          allergens: profile.allergens,
-          maxBudgetPaise: profile.maxBudgetPaise,
-        }
-      : undefined,
-  );
+  try {
+    const restaurants = await searchRestaurants(
+      {
+        query,
+        city,
+        cuisine,
+        area,
+        veg,
+        maxPricePaise,
+        minRating,
+        maxEtaMinutes,
+        spice,
+        excludedAllergens,
+        diet,
+        onlySafe,
+      },
+      profile
+        ? {
+            diet: profile.diet,
+            allergens: profile.allergens,
+            maxBudgetPaise: profile.maxBudgetPaise,
+          }
+        : undefined,
+    );
 
-  return NextResponse.json({ restaurants });
+    return NextResponse.json({ restaurants });
+  } catch (err) {
+    console.error("Restaurants search error:", err);
+    return NextResponse.json(
+      { error: "Unable to load restaurants right now.", restaurants: [] },
+      { status: 500 },
+    );
+  }
 }

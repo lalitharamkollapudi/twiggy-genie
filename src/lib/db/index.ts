@@ -9,7 +9,12 @@ let cachedUrl = "";
 function resolveDatabaseUrl(): string {
   const raw = cleanEnvValue(process.env.DATABASE_URL);
   if (!raw) return "";
-  return cleanEnvValue(raw.replace(/^DATABASE_URL\s*=\s*/i, ""));
+  return cleanEnvValue(
+    raw
+      .replace(/^DATABASE_URL\s*=\s*/i, "")
+      .replace(/^psql\s+/i, "")
+      .trim(),
+  );
 }
 
 export function getDb(): NeonHttpDatabase<typeof schema> {

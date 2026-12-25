@@ -240,17 +240,18 @@ describe("Phase 3 timestamp & SIM_SPEED order lifecycle", () => {
 
 describe("Phase 3 Zod validation", () => {
   it("supports confirmationId and validates cart limits", () => {
+    const validUuid = "a0000000-0000-4000-8000-000000000001";
     expect(
       placeOrderSchema.safeParse({
         confirmed: true,
-        confirmationId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        confirmationId: validUuid,
       }).success,
     ).toBe(true);
 
     expect(
       placeOrderSchema.safeParse({
         confirmed: false,
-        confirmationId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        confirmationId: validUuid,
       }).success,
     ).toBe(false);
 
