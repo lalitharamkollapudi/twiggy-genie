@@ -191,17 +191,24 @@ function buildMcpHandler(userId: string) {
           confirmed: z
             .literal(true)
             .describe("Must be true ONLY after explicit user confirmation ('yes')."),
+          confirmationId: z
+            .string()
+            .uuid()
+            .optional()
+            .describe("One-time confirmationId returned by prepare_checkout."),
           confirmationToken: z
             .string()
             .min(10)
-            .describe("Signed token returned by prepare_checkout for the unchanged cart."),
+            .optional()
+            .describe("Alias for confirmationId returned by prepare_checkout."),
           deliveryAddress: z.string().max(300).optional(),
           instructions: z.string().max(300).optional(),
         },
       },
-      async ({ confirmed, confirmationToken, deliveryAddress, instructions }) => {
+      async ({ confirmed, confirmationId, confirmationToken, deliveryAddress, instructions }) => {
         const result = await placeConfirmedOrder(userId, {
           confirmed,
+          confirmationId,
           confirmationToken,
           deliveryAddress,
           instructions,

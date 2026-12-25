@@ -1,7 +1,14 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { getDb, orderEvents, orderItems, orders, restaurants } from "@/lib/db";
 import type { DietType, OrderStatus } from "@/lib/utils";
-import { canCancelOrder, getNextOrderStatus, getStatusMessage } from "./simulator";
+import {
+  canCancelOrder,
+  computeOrderStatusFromTimestamps,
+  fromLifecycleStatus,
+  getNextOrderStatus,
+  getStatusMessage,
+  type LifecycleStatus,
+} from "./simulator";
 
 export interface OrderDetailView {
   id: string;
@@ -9,6 +16,8 @@ export interface OrderDetailView {
   restaurantId: string;
   restaurantName: string;
   status: OrderStatus;
+  lifecycleStatus: LifecycleStatus;
+  canCancel: boolean;
   subtotalPaise: number;
   taxPaise: number;
   deliveryFeePaise: number;
@@ -58,12 +67,20 @@ export async function listUserOrders(userId: string): Promise<OrderDetailView[]>
       .where(eq(orderEvents.orderId, row.order.id))
       .orderBy(asc(orderEvents.createdAt));
 
+    const lifecycleStatus = computeOrderStatusFromTimestamps({
+      placedAt: row.order.confirmedAt ?? row.order.createdAt,
+      estimatedMinutes: row.order.estimatedMinutes,
+      storedStatus: row.order.status,
+    });
+
     detailed.push({
       id: row.order.id,
       orderNumber: row.order.orderNumber,
       restaurantId: row.order.restaurantId,
       restaurantName: row.restaurantName,
-      status: row.order.status,
+      status: fromLifecycleStatus(lifecycleStatus),
+      lifecycleStatus,
+      canCancel: canCancelOrder(lifecycleStatus),
       subtotalPaise: row.order.subtotalPaise,
       taxPaise: row.order.taxPaise,
       deliveryFeePaise: row.order.deliveryFeePaise,
@@ -101,6 +118,8 @@ export async function getOrderById(
   return all.find((o) => o.id === orderId || o.orderNumber === orderId) ?? null;
 }
 
+export const trackOrder = getOrderById;
+
 export async function advanceOrderStatus(
   userId: string,
   orderId: string,
@@ -114,18 +133,23 @@ export async function advanceOrderStatus(
 
   if (!existing) return { ok: false, error: "Order not found." };
 
-  const nextStatus = getNextOrderStatus(existing.status);
+  const currentLifecycle = computeOrderStatusFromTimestamps({
+    placedAt: existing.confirmedAt ?? existing.createdAt,
+    estimatedMinutes: existing.estimatedMinutes,
+    storedStatus: existing.status,
+  });
+  const nextStatus = getNextOrderStatus(fromLifecycleStatus(currentLifecycle));
   if (!nextStatus) {
     return {
       ok: false,
-      error: `Order is already ${existing.status} and cannot advance further.`,
+      error: `Order is already ${currentLifecycle} and cannot advance further.`,
     };
   }
 
   await db
     .update(orders)
     .set({ status: nextStatus, updatedAt: new Date() })
-    .where(eq(orders.id, existing.id));
+    .where(and(eq(orders.id, existing.id), eq(orders.userId, userId)));
 
   await db.insert(orderEvents).values({
     orderId: existing.id,
@@ -150,22 +174,28 @@ export async function cancelOrder(
 
   if (!existing) return { ok: false, error: "Order not found." };
 
-  if (!canCancelOrder(existing.status)) {
+  const currentLifecycle = computeOrderStatusFromTimestamps({
+    placedAt: existing.confirmedAt ?? existing.createdAt,
+    estimatedMinutes: existing.estimatedMinutes,
+    storedStatus: existing.status,
+  });
+
+  if (!canCancelOrder(currentLifecycle)) {
     return {
       ok: false,
-      error: `Order cannot be cancelled while in "${existing.status}" state.`,
+      error: `Order cannot be cancelled while in "${currentLifecycle}" state. Cancellation is only allowed while PLACED or ACCEPTED.`,
     };
   }
 
   await db
     .update(orders)
     .set({ status: "cancelled", updatedAt: new Date() })
-    .where(eq(orders.id, existing.id));
+    .where(and(eq(orders.id, existing.id), eq(orders.userId, userId)));
 
   await db.insert(orderEvents).values({
     orderId: existing.id,
     status: "cancelled",
-    message: getStatusMessage("cancelled"),
+    message: getStatusMessage("CANCELLED"),
   });
 
   const updated = await getOrderById(userId, existing.id);

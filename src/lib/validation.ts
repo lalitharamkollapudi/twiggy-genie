@@ -59,14 +59,28 @@ export const checkoutPreviewSchema = z.object({
   instructions: z.string().trim().max(300).optional(),
 });
 
-export const placeOrderSchema = z.object({
-  confirmed: z.literal(true, {
-    message: "You must explicitly confirm (confirmed: true) before placing an order.",
-  }),
-  confirmationToken: z.string().min(10, "A valid confirmationToken from checkout preview is required."),
-  deliveryAddress: z.string().trim().min(5, "Delivery address is required").max(300).optional(),
-  instructions: z.string().trim().max(300).optional(),
+export const updateCartLimitsSchema = z.object({
+  diet: dietInputSchema.nullable().optional(),
+  allergens: z.array(z.string().trim().min(1)).optional(),
+  maxBudgetRupees: z.number().positive().max(50000).nullable().optional(),
+  spice: z.enum(["mild", "medium", "spicy"]).nullable().optional(),
+  maxEtaMinutes: z.number().int().positive().max(240).nullable().optional(),
 });
+
+export const placeOrderSchema = z
+  .object({
+    confirmed: z.literal(true, {
+      message: "You must explicitly confirm (confirmed: true) before placing an order.",
+    }),
+    confirmationId: z.string().uuid("confirmationId must be a valid UUID").optional(),
+    confirmationToken: z.string().min(10, "A valid confirmationId/confirmationToken is required.").optional(),
+    deliveryAddress: z.string().trim().min(5, "Delivery address is required").max(300).optional(),
+    instructions: z.string().trim().max(300).optional(),
+  })
+  .refine((data) => Boolean(data.confirmationId || data.confirmationToken), {
+    message: "A confirmationId (or confirmationToken) from previewOrder is required.",
+    path: ["confirmationId"],
+  });
 
 export const evalTokenProfileSchema = z.object({
   diet: dietInputSchema.default("veg"),

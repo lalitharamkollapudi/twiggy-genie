@@ -2,10 +2,15 @@ import { and, eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { cartItems, carts, getDb, menuItems, restaurants } from "@/lib/db";
 import {
+  checkRestaurantOpenGuardrail,
   evaluateCartSafety,
   evaluateItemSafety,
+  mergeEffectiveConstraints,
+  type CartStatedLimits,
+  type EffectiveConstraints,
   type GuardrailResult,
 } from "@/lib/guardrails";
+import { normalizeAllergen } from "@/lib/guardrails/allergens";
 import type { DietType } from "@/lib/utils";
 import { estimateDeliveryEta } from "./eta";
 import { getUserProfile } from "./profile";
@@ -58,11 +63,14 @@ export interface CartView {
     area: string;
     deliveryFeePaise: number;
     estimatedMinutes: number;
+    isOpen: boolean;
   } | null;
   items: CartLineView[];
   pricing: CartPricing;
   deliveryAddress: string;
   instructions: string;
+  cartLimits: CartStatedLimits;
+  effectiveConstraints: EffectiveConstraints;
   guardrails: GuardrailResult;
   budgetCapPaise: number;
   fingerprint: string;
@@ -104,9 +112,21 @@ export async function getCart(userId: string): Promise<CartView> {
   const profile = await getUserProfile(userId);
   const userDiet: DietType = profile?.diet ?? "veg";
   const userAllergens = profile?.allergens ?? [];
-  const budgetCapPaise = profile?.maxBudgetPaise ?? 60000;
+  const profileBudgetPaise = profile?.maxBudgetPaise ?? 60000;
 
   const cart = await ensureCart(userId, profile?.deliveryAddress ?? "");
+  const cartLimits: CartStatedLimits = {
+    diet: cart.limitDiet ?? null,
+    allergens: cart.limitAllergens ?? [],
+    maxBudgetPaise: cart.limitMaxBudgetPaise ?? null,
+    spice: cart.limitSpice ?? null,
+    maxEtaMinutes: cart.limitMaxEtaMinutes ?? null,
+  };
+  const effectiveConstraints = mergeEffectiveConstraints(
+    { diet: userDiet, allergens: userAllergens, maxBudgetPaise: profileBudgetPaise },
+    cartLimits,
+  );
+
   const rows = await db
     .select({
       cartItemId: cartItems.id,
@@ -148,6 +168,7 @@ export async function getCart(userId: string): Promise<CartView> {
         area: r.area,
         deliveryFeePaise: r.deliveryFeePaise,
         estimatedMinutes: eta.totalMinutes,
+        isOpen: r.isOpen,
       };
     }
   }
@@ -176,7 +197,7 @@ export async function getCart(userId: string): Promise<CartView> {
     lines.length === 0
       ? { ok: true, violations: [], warnings: [] }
       : evaluateCartSafety(
-          { diet: userDiet, allergens: userAllergens, maxBudgetPaise: budgetCapPaise },
+          { diet: userDiet, allergens: userAllergens, maxBudgetPaise: profileBudgetPaise },
           lines.map((l) => ({
             id: l.menuItemId,
             name: l.name,
@@ -187,6 +208,14 @@ export async function getCart(userId: string): Promise<CartView> {
             isAvailable: l.isAvailable,
           })),
           pricing.totalPaise,
+          undefined,
+          {
+            cartLimits,
+            restaurant: restaurantInfo
+              ? { name: restaurantInfo.name, isOpen: restaurantInfo.isOpen }
+              : null,
+            estimatedMinutes: restaurantInfo?.estimatedMinutes ?? null,
+          },
         );
 
   return {
@@ -197,14 +226,58 @@ export async function getCart(userId: string): Promise<CartView> {
     pricing,
     deliveryAddress: cart.deliveryAddress || profile?.deliveryAddress || "",
     instructions: cart.instructions,
+    cartLimits,
+    effectiveConstraints,
     guardrails,
-    budgetCapPaise,
+    budgetCapPaise: effectiveConstraints.maxBudgetPaise || profileBudgetPaise,
     fingerprint: computeCartFingerprint(
       restaurantInfo?.id ?? null,
       lines,
       pricing.totalPaise,
     ),
   };
+}
+
+export const viewCart = getCart;
+
+export async function setCartLimits(
+  userId: string,
+  limits: CartStatedLimits,
+): Promise<CartView> {
+  const db = getDb();
+  const profile = await getUserProfile(userId);
+  const cart = await ensureCart(userId, profile?.deliveryAddress ?? "");
+
+  const mergedAllergens =
+    limits.allergens !== undefined
+      ? Array.from(
+          new Set(
+            [...(cart.limitAllergens ?? []), ...(limits.allergens ?? [])]
+              .map(normalizeAllergen)
+              .filter(Boolean),
+          ),
+        )
+      : cart.limitAllergens ?? [];
+
+  await db
+    .update(carts)
+    .set({
+      limitDiet: limits.diet !== undefined ? limits.diet : cart.limitDiet,
+      limitAllergens: mergedAllergens,
+      limitMaxBudgetPaise:
+        limits.maxBudgetPaise !== undefined
+          ? limits.maxBudgetPaise
+          : cart.limitMaxBudgetPaise,
+      limitSpice: limits.spice !== undefined ? limits.spice : cart.limitSpice,
+      limitMaxEtaMinutes:
+        limits.maxEtaMinutes !== undefined
+          ? limits.maxEtaMinutes
+          : cart.limitMaxEtaMinutes,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(carts.id, cart.id), eq(carts.userId, userId)));
+
+  return getCart(userId);
 }
 
 export interface AddToCartResult {
@@ -234,6 +307,34 @@ export async function addItemToCart(
     .limit(1);
   if (!item) return { ok: false, error: "Menu item not found." };
 
+  const [restaurant] = await db
+    .select()
+    .from(restaurants)
+    .where(eq(restaurants.id, item.restaurantId))
+    .limit(1);
+  if (!restaurant) return { ok: false, error: "Restaurant not found." };
+
+  const openCheck = checkRestaurantOpenGuardrail({
+    name: restaurant.name,
+    isOpen: restaurant.isOpen,
+  });
+  if (!openCheck.ok) {
+    return {
+      ok: false,
+      error: openCheck.violations.map((v) => v.reason).join(" "),
+      guardrails: openCheck,
+    };
+  }
+
+  const cart = await ensureCart(userId, profile.deliveryAddress);
+  const cartLimits: CartStatedLimits = {
+    diet: cart.limitDiet ?? null,
+    allergens: cart.limitAllergens ?? [],
+    maxBudgetPaise: cart.limitMaxBudgetPaise ?? null,
+    spice: cart.limitSpice ?? null,
+    maxEtaMinutes: cart.limitMaxEtaMinutes ?? null,
+  };
+
   const itemSafety = evaluateItemSafety(
     {
       diet: profile.diet,
@@ -249,6 +350,7 @@ export async function addItemToCart(
       pricePaise: item.pricePaise,
       isAvailable: item.isAvailable,
     },
+    cartLimits,
   );
 
   if (!itemSafety.ok) {
@@ -258,8 +360,6 @@ export async function addItemToCart(
       guardrails: itemSafety,
     };
   }
-
-  const cart = await ensureCart(userId, profile.deliveryAddress);
 
   if (cart.restaurantId && cart.restaurantId !== item.restaurantId) {
     const existingItems = await db
@@ -272,7 +372,7 @@ export async function addItemToCart(
         return {
           ok: false,
           error:
-            "Your cart already contains items from another restaurant. Clear the cart or set replaceRestaurant=true to switch restaurants.",
+            "Your cart already contains items from another restaurant. Only one restaurant is allowed per cart — clear it or set replaceRestaurant=true.",
         };
       }
       await db.delete(cartItems).where(eq(cartItems.cartId, cart.id));
@@ -282,7 +382,7 @@ export async function addItemToCart(
   await db
     .update(carts)
     .set({ restaurantId: item.restaurantId, updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
+    .where(and(eq(carts.id, cart.id), eq(carts.userId, userId)));
 
   const [existingLine] = await db
     .select()
@@ -310,6 +410,8 @@ export async function addItemToCart(
   const updated = await getCart(userId);
   return { ok: true, guardrails: updated.guardrails, cart: updated };
 }
+
+export const addToCart = addItemToCart;
 
 export async function updateCartItemQuantity(
   userId: string,
@@ -339,10 +441,19 @@ export async function updateCartItemQuantity(
     await db
       .update(carts)
       .set({ restaurantId: null, updatedAt: new Date() })
-      .where(eq(carts.id, cart.id));
+      .where(and(eq(carts.id, cart.id), eq(carts.userId, userId)));
   }
 
   return getCart(userId);
+}
+
+export const updateCartItem = updateCartItemQuantity;
+
+export async function removeFromCart(
+  userId: string,
+  menuItemId: string,
+): Promise<CartView> {
+  return updateCartItemQuantity(userId, menuItemId, 0);
 }
 
 export async function clearCart(userId: string): Promise<CartView> {
@@ -353,6 +464,6 @@ export async function clearCart(userId: string): Promise<CartView> {
   await db
     .update(carts)
     .set({ restaurantId: null, instructions: "", updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
+    .where(and(eq(carts.id, cart.id), eq(carts.userId, userId)));
   return getCart(userId);
 }

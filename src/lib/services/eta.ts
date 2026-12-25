@@ -1,3 +1,5 @@
+import { cleanEnvValue } from "@/lib/utils";
+
 export interface EtaInput {
   avgPrepMinutes: number;
   distanceKm: number;
@@ -10,6 +12,15 @@ export interface EtaEstimate {
   travelMinutes: number;
   totalMinutes: number;
   estimatedDeliveryAt: Date;
+}
+
+export function getSimSpeed(): number {
+  const raw = cleanEnvValue(process.env.SIM_SPEED);
+  const parsed = Number(raw);
+  if (!raw || !Number.isFinite(parsed) || parsed <= 0) {
+    return 1;
+  }
+  return parsed;
 }
 
 export function estimateDeliveryEta(input: EtaInput, now = new Date()): EtaEstimate {

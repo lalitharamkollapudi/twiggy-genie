@@ -127,9 +127,33 @@ export const carts = pgTable(
     restaurantId: uuid("restaurant_id").references(() => restaurants.id, { onDelete: "set null" }),
     deliveryAddress: text("delivery_address").notNull().default(""),
     instructions: text("instructions").notNull().default(""),
+    limitDiet: text("limit_diet").$type<DietType>(),
+    limitMaxBudgetPaise: integer("limit_max_budget_paise"),
+    limitAllergens: jsonb("limit_allergens").$type<string[]>().notNull().default([]),
+    limitSpice: text("limit_spice").$type<"mild" | "medium" | "spicy">(),
+    limitMaxEtaMinutes: integer("limit_max_eta_minutes"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex("carts_user_idx").on(table.userId)],
+);
+
+export const confirmations = pgTable(
+  "confirmations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    restaurantId: uuid("restaurant_id")
+      .notNull()
+      .references(() => restaurants.id, { onDelete: "cascade" }),
+    cartFingerprint: text("cart_fingerprint").notNull(),
+    totalPaise: integer("total_paise").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("confirmations_user_idx").on(table.userId)],
 );
 
 export const cartItems = pgTable(

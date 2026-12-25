@@ -1,16 +1,92 @@
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
-import { signConfirmationToken, verifyConfirmationToken } from "@/lib/auth/token";
-import { cartItems, carts, getDb, orderEvents, orderItems, orders } from "@/lib/db";
+import { and, eq, gt, isNull } from "drizzle-orm";
+import { cartItems, carts, confirmations, getDb, orderEvents, orderItems, orders } from "@/lib/db";
 import type { GuardrailResult } from "@/lib/guardrails";
 import { getCart, type CartView } from "./cart";
 import { getStatusMessage } from "./simulator";
+
+export const CONFIRMATION_TTL_SECONDS = 600; // 10 minutes
+
+export interface ConfirmationRecordLike {
+  id: string;
+  userId: string;
+  restaurantId: string;
+  cartFingerprint: string;
+  totalPaise: number;
+  expiresAt: Date;
+  usedAt: Date | null;
+}
+
+export interface ConfirmationValidationResult {
+  ok: boolean;
+  reason?:
+    | "not_found"
+    | "wrong_user"
+    | "already_used"
+    | "expired"
+    | "cart_changed";
+  error?: string;
+}
+
+export function validateConfirmationRecord(
+  record: ConfirmationRecordLike | null,
+  expected: {
+    userId: string;
+    restaurantId: string;
+    cartFingerprint: string;
+    totalPaise: number;
+  },
+  now = new Date(),
+): ConfirmationValidationResult {
+  if (!record) {
+    return {
+      ok: false,
+      reason: "not_found",
+      error: "Confirmation ID not found. Please preview your order again.",
+    };
+  }
+  if (record.userId !== expected.userId) {
+    return {
+      ok: false,
+      reason: "wrong_user",
+      error: "This confirmation ID belongs to another user.",
+    };
+  }
+  if (record.usedAt !== null) {
+    return {
+      ok: false,
+      reason: "already_used",
+      error: "This confirmation ID has already been used. Please preview your order again.",
+    };
+  }
+  if (record.expiresAt.getTime() <= now.getTime()) {
+    return {
+      ok: false,
+      reason: "expired",
+      error: "This confirmation ID has expired. Please preview your order again.",
+    };
+  }
+  if (
+    record.cartFingerprint !== expected.cartFingerprint ||
+    record.totalPaise !== expected.totalPaise ||
+    record.restaurantId !== expected.restaurantId
+  ) {
+    return {
+      ok: false,
+      reason: "cart_changed",
+      error: "Your cart changed since the order preview was generated. Please preview again.",
+    };
+  }
+  return { ok: true };
+}
 
 export interface CheckoutQuote {
   ok: boolean;
   error?: string;
   cart: CartView;
   guardrails: GuardrailResult;
+  confirmationId?: string;
+  /** Alias of confirmationId for backwards compatibility with existing UI/MCP callers. */
   confirmationToken?: string;
   expiresInSeconds?: number;
   summary?: {
@@ -25,7 +101,7 @@ export interface CheckoutQuote {
   };
 }
 
-export async function prepareCheckoutQuote(
+export async function previewOrder(
   userId: string,
   options?: { deliveryAddress?: string; instructions?: string },
 ): Promise<CheckoutQuote> {
@@ -52,7 +128,7 @@ export async function prepareCheckoutQuote(
         instructions,
         updatedAt: new Date(),
       })
-      .where(eq(carts.id, cart.cartId));
+      .where(and(eq(carts.id, cart.cartId), eq(carts.userId, userId)));
   }
 
   if (!cart.guardrails.ok) {
@@ -66,19 +142,25 @@ export async function prepareCheckoutQuote(
     };
   }
 
-  const confirmationToken = await signConfirmationToken({
-    userId,
-    cartFingerprint: cart.fingerprint,
-    totalPaise: cart.pricing.totalPaise,
-    restaurantId: cart.restaurant.id,
-  });
+  const expiresAt = new Date(Date.now() + CONFIRMATION_TTL_SECONDS * 1000);
+  const [confirmation] = await db
+    .insert(confirmations)
+    .values({
+      userId,
+      restaurantId: cart.restaurant.id,
+      cartFingerprint: cart.fingerprint,
+      totalPaise: cart.pricing.totalPaise,
+      expiresAt,
+    })
+    .returning();
 
   return {
     ok: true,
     cart: { ...cart, deliveryAddress: address, instructions },
     guardrails: cart.guardrails,
-    confirmationToken,
-    expiresInSeconds: 600,
+    confirmationId: confirmation.id,
+    confirmationToken: confirmation.id,
+    expiresInSeconds: CONFIRMATION_TTL_SECONDS,
     summary: {
       restaurantName: cart.restaurant.name,
       itemCount: cart.items.reduce((sum, item) => sum + item.quantity, 0),
@@ -91,6 +173,8 @@ export async function prepareCheckoutQuote(
     },
   };
 }
+
+export const prepareCheckoutQuote = previewOrder;
 
 export interface PlaceOrderResult {
   ok: boolean;
@@ -111,11 +195,12 @@ function generateOrderNumber(): string {
   return `TG-${code}`;
 }
 
-export async function placeConfirmedOrder(
+export async function placeOrder(
   userId: string,
   input: {
     confirmed: boolean;
-    confirmationToken: string;
+    confirmationId?: string;
+    confirmationToken?: string;
     deliveryAddress?: string;
     instructions?: string;
   },
@@ -128,30 +213,17 @@ export async function placeConfirmedOrder(
     };
   }
 
-  const tokenPayload = await verifyConfirmationToken(input.confirmationToken);
-  if (!tokenPayload || tokenPayload.userId !== userId) {
+  const confirmationId = (input.confirmationId ?? input.confirmationToken ?? "").trim();
+  if (!confirmationId) {
     return {
       ok: false,
-      error:
-        "Invalid or expired confirmation token. Please run checkout preview again and confirm.",
+      error: "A valid confirmationId from previewOrder is required.",
     };
   }
 
   const cart = await getCart(userId);
   if (cart.items.length === 0 || !cart.restaurant) {
     return { ok: false, error: "Your cart is empty." };
-  }
-
-  if (
-    tokenPayload.cartFingerprint !== cart.fingerprint ||
-    tokenPayload.totalPaise !== cart.pricing.totalPaise ||
-    tokenPayload.restaurantId !== cart.restaurant.id
-  ) {
-    return {
-      ok: false,
-      error:
-        "Your cart changed since the checkout summary was generated. Please prepare a fresh summary and confirm again.",
-    };
   }
 
   if (!cart.guardrails.ok) {
@@ -173,6 +245,50 @@ export async function placeConfirmedOrder(
 
   const db = getDb();
   const now = new Date();
+
+  // Single atomic conditional UPDATE guarantees a confirmation ID can ONLY be consumed once,
+  // by its owning user, before expiry, and for the exact unchanged cart/total/restaurant.
+  const [consumed] = await db
+    .update(confirmations)
+    .set({ usedAt: now })
+    .where(
+      and(
+        eq(confirmations.id, confirmationId),
+        eq(confirmations.userId, userId),
+        isNull(confirmations.usedAt),
+        gt(confirmations.expiresAt, now),
+        eq(confirmations.cartFingerprint, cart.fingerprint),
+        eq(confirmations.totalPaise, cart.pricing.totalPaise),
+        eq(confirmations.restaurantId, cart.restaurant.id),
+      ),
+    )
+    .returning();
+
+  if (!consumed) {
+    const [existing] = await db
+      .select()
+      .from(confirmations)
+      .where(eq(confirmations.id, confirmationId))
+      .limit(1);
+
+    const diagnosis = validateConfirmationRecord(
+      existing ?? null,
+      {
+        userId,
+        restaurantId: cart.restaurant.id,
+        cartFingerprint: cart.fingerprint,
+        totalPaise: cart.pricing.totalPaise,
+      },
+      now,
+    );
+    return {
+      ok: false,
+      error:
+        diagnosis.error ??
+        "Invalid or expired confirmation ID. Please run checkout preview again and confirm.",
+    };
+  }
+
   const estimatedDeliveryAt = new Date(
     now.getTime() + cart.restaurant.estimatedMinutes * 60_000,
   );
@@ -214,21 +330,21 @@ export async function placeConfirmedOrder(
   await db.insert(orderEvents).values({
     orderId: order.id,
     status: "placed",
-    message: getStatusMessage("placed"),
+    message: getStatusMessage("PLACED"),
   });
 
   await db.delete(cartItems).where(eq(cartItems.cartId, cart.cartId));
   await db
     .update(carts)
     .set({ restaurantId: null, instructions: "", updatedAt: new Date() })
-    .where(eq(carts.id, cart.cartId));
+    .where(and(eq(carts.id, cart.cartId), eq(carts.userId, userId)));
 
   return {
     ok: true,
     order: {
       id: order.id,
       orderNumber: order.orderNumber,
-      status: order.status,
+      status: "PLACED",
       totalPaise: order.totalPaise,
       estimatedMinutes: order.estimatedMinutes,
       estimatedDeliveryAt: order.estimatedDeliveryAt.toISOString(),
@@ -236,3 +352,5 @@ export async function placeConfirmedOrder(
     },
   };
 }
+
+export const placeConfirmedOrder = placeOrder;
