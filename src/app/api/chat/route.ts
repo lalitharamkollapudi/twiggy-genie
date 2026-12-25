@@ -1,6 +1,6 @@
 import type { UIMessage } from "ai";
 import { getSessionFromRequest } from "@/lib/auth/session";
-import { runFoodAgentStream } from "@/lib/agent";
+import { resolveMcpUrlFromRequest, runAgentStream } from "@/lib/agent/run-agent";
 
 export const maxDuration = 60;
 
@@ -21,9 +21,11 @@ export async function POST(req: Request) {
     });
   }
 
-  return runFoodAgentStream({
-    req,
+  const auth = req.headers.get("authorization") ?? undefined;
+  return runAgentStream({
+    mcpUrl: resolveMcpUrlFromRequest(req),
     userId: session.userId,
+    bearerToken: auth,
     messages: body.messages,
   });
 }
